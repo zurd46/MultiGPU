@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "multigpu"
 version = "1.0.0"
-description = "Multi-GPU Driver Manager & vLLM Optimizer CLI Tool"
+description = "Multi-GPU Driver Manager & vLLM Multi-GPU Optimizer CLI Tool"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.9"

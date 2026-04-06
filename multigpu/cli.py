@@ -24,6 +24,64 @@ from . import __version__
 console = Console()
 
 
+def _run_startup_dashboard() -> None:
+    """Auto-scan system and display full dashboard on every startup."""
+    from .gpu_detect import detect_gpus
+    from .drivers import list_drivers_for_gpu, analyze_mixed_gpus
+    from .vllm_config import calculate_optimal_config
+    from .ui import print_banner, print_startup_dashboard
+
+    print_banner()
+
+    with console.status("[bold cyan]Scanning GPUs, drivers & system...[/bold cyan]"):
+        gpus = detect_gpus()
+        driver_map = {}
+        for gpu in gpus:
+            driver_map[gpu.index] = list_drivers_for_gpu(gpu)
+        vllm_cfg = calculate_optimal_config(gpus)
+
+    # Build readiness checks
+    readiness = {"issues": []}
+    drivers_ok = all(
+        (g.driver_in_use or g.driver_version) for g in gpus
+    ) if gpus else False
+    readiness["driver_ok"] = drivers_ok
+    readiness["multi_gpu"] = len(gpus) > 1
+
+    compute_gpus = [g for g in gpus if g.vendor in ("NVIDIA", "AMD")]
+    readiness["vllm_ready"] = drivers_ok and len(compute_gpus) > 0
+
+    if not drivers_ok and gpus:
+        missing = [g for g in gpus if not g.driver_in_use and not g.driver_version]
+        for g in missing:
+            readiness["issues"].append(
+                f"GPU {g.index} ({g.model}) has no active driver"
+            )
+
+    if not compute_gpus and gpus:
+        readiness["issues"].append("No NVIDIA or AMD compute GPUs found for vLLM")
+
+    # Mixed NVIDIA GPU analysis
+    nvidia_gpus = [g for g in gpus if g.vendor == "NVIDIA"]
+    if len(nvidia_gpus) > 1:
+        analysis = analyze_mixed_gpus(nvidia_gpus)
+        readiness["mixed_gpu_analysis"] = analysis
+        if analysis.is_mixed:
+            readiness["issues"].append(
+                f"Mixed NVIDIA architectures: {analysis.oldest_arch} + {analysis.newest_arch} "
+                f"(need driver {analysis.min_driver_needed}+)"
+            )
+        if not analysis.compatible:
+            readiness["vllm_ready"] = False
+            for w in analysis.warnings:
+                readiness["issues"].append(w)
+
+    for w in vllm_cfg.warnings:
+        readiness["issues"].append(w)
+
+    print_startup_dashboard(gpus, driver_map, vllm_cfg, readiness)
+
+
 # ──────────────────────────────────────────────
 # Main CLI Group
 # ──────────────────────────────────────────────
@@ -31,25 +89,244 @@ console = Console()
 @click.version_option(__version__, prog_name="multigpu")
 @click.pass_context
 def main(ctx: click.Context) -> None:
-    """MultiGPU - GPU Driver Manager & vLLM Optimizer for Ubuntu."""
+    """MultiGPU - GPU Driver Manager & vLLM Multi-GPU Optimizer."""
     if ctx.invoked_subcommand is None:
-        from .ui import print_banner
-        print_banner()
-        console.print(Panel(
-            "[bold]Available Commands:[/bold]\n\n"
-            "  [cyan]detect[/cyan]      Detect and display all GPUs\n"
-            "  [cyan]drivers[/cyan]     List & install GPU drivers\n"
-            "  [cyan]vllm[/cyan]        Configure & optimize vLLM for multi-GPU\n"
-            "  [cyan]api[/cyan]         Manage vLLM API (auth, ngrok tunnels)\n"
-            "  [cyan]docker[/cyan]      Run vLLM in Docker with all GPUs\n"
-            "  [cyan]optimize[/cyan]    Apply system optimizations\n"
-            "  [cyan]status[/cyan]      Show full system & GPU status\n\n"
-            "[dim]Run [bold]multigpu <command> --help[/bold] for details[/dim]",
-            title="[bold cyan]◆ MultiGPU CLI[/bold cyan]",
-            subtitle=f"[dim]v{__version__}[/dim]",
-            border_style="cyan",
-            padding=(1, 3),
-        ))
+        _run_startup_dashboard()
+
+
+# ──────────────────────────────────────────────
+# AUTO Command - does everything automatically
+# ──────────────────────────────────────────────
+@main.command()
+@click.option("--yes", "-y", is_flag=True, help="Skip all confirmation prompts")
+def auto(yes: bool) -> None:
+    """Automatically detect GPUs, install drivers, and optimize for vLLM.
+
+    This is the one-command setup: it scans your system, installs the correct
+    drivers for each GPU, applies system optimizations, and configures
+    everything for optimal multi-GPU vLLM inference.
+    """
+    from .gpu_detect import detect_gpus
+    from .drivers import (
+        list_drivers_for_gpu,
+        install_driver,
+        install_nvidia_driver_auto,
+        install_nvidia_for_mixed_gpus,
+        analyze_mixed_gpus,
+        setup_nvidia_persistence,
+        setup_amd_rocm,
+    )
+    from .vllm_config import calculate_optimal_config, apply_system_optimizations
+    from .ui import (
+        print_banner,
+        print_success,
+        print_error,
+        print_warning,
+        print_info,
+        confirm,
+        print_optimization_results,
+        print_vllm_config,
+        print_gpu_table,
+    )
+
+    print_banner()
+    console.print("[bold]Running full automatic setup...[/bold]\n")
+
+    # ── Step 1: Detect GPUs ──
+    console.print("[bold cyan]━━━ Step 1/4: GPU Detection ━━━[/bold cyan]\n")
+    with console.status("[cyan]Scanning for GPUs...[/cyan]"):
+        gpus = detect_gpus()
+
+    if not gpus:
+        print_error("No GPUs detected. Cannot proceed.")
+        print_info("Make sure GPUs are physically installed and visible to the OS.")
+        print_info("Install pciutils: sudo apt install pciutils")
+        return
+
+    print_gpu_table(gpus)
+    console.print()
+
+    # ── Step 2: Install/Update Drivers ──
+    console.print("[bold cyan]━━━ Step 2/4: Driver Installation ━━━[/bold cyan]\n")
+
+    nvidia_gpus = [g for g in gpus if g.vendor == "NVIDIA"]
+    amd_gpus = [g for g in gpus if g.vendor == "AMD"]
+
+    drivers_changed = False
+
+    if nvidia_gpus:
+        # Analyze mixed-GPU compatibility first
+        analysis = analyze_mixed_gpus(nvidia_gpus)
+
+        # Show architecture info per GPU
+        for gpu in nvidia_gpus:
+            arch = analysis.architectures.get(gpu.index, "unknown")
+            print_info(f"GPU {gpu.index}: {gpu.model} — [bold]{arch}[/bold] architecture")
+
+        if analysis.is_mixed:
+            print_warning(f"Mixed GPU architectures: {analysis.oldest_arch} + {analysis.newest_arch}")
+            print_info(f"Minimum driver branch needed for all GPUs: {analysis.min_driver_needed}+")
+
+        if not analysis.compatible:
+            print_error("Incompatible GPU combination detected!")
+            for w in analysis.warnings:
+                print_error(w)
+            print_info("Consider removing the incompatible GPU or using separate driver setups.")
+        else:
+            # Show any warnings
+            for w in analysis.warnings:
+                print_warning(w)
+            for i in analysis.info:
+                print_info(i)
+
+            all_have_drivers = all(g.driver_in_use for g in nvidia_gpus)
+
+            if all_have_drivers:
+                print_success(f"NVIDIA driver active: {nvidia_gpus[0].driver_version or nvidia_gpus[0].driver_in_use}")
+
+                # Check if current driver is sufficient for all GPUs
+                from .drivers import _get_current_nvidia_driver, _get_driver_branch
+                current = _get_current_nvidia_driver()
+                current_branch = _get_driver_branch(current)
+
+                if current_branch < analysis.min_driver_needed:
+                    print_warning(
+                        f"Current driver {current} (branch {current_branch}) is TOO OLD "
+                        f"for {analysis.newest_arch} GPU(s). Need branch {analysis.min_driver_needed}+"
+                    )
+                    if yes or confirm(f"Upgrade driver to support all GPUs?"):
+                        console.print("  [cyan]Finding best driver for all GPUs...[/cyan]")
+                        with console.status("[cyan]Installing compatible driver...[/cyan]"):
+                            ok, msg = install_nvidia_for_mixed_gpus(nvidia_gpus, auto_yes=True)
+                        if ok:
+                            print_success(msg)
+                            drivers_changed = True
+                        else:
+                            print_error(msg)
+                else:
+                    print_success(f"Driver branch {current_branch} supports all GPU architectures")
+
+                    # Still check for newer recommended
+                    drivers = list_drivers_for_gpu(nvidia_gpus[0])
+                    recommended = [d for d in drivers if d.is_recommended and not d.is_installed]
+                    if recommended:
+                        rec_branch = _get_driver_branch(recommended[0].version)
+                        if rec_branch >= analysis.min_driver_needed:
+                            print_info(f"Newer recommended driver available: {recommended[0].package}")
+                            if yes or confirm(f"Upgrade to {recommended[0].package}?"):
+                                with console.status(f"[cyan]Installing {recommended[0].package}...[/cyan]"):
+                                    ok, msg = install_driver(recommended[0], auto_yes=True)
+                                if ok:
+                                    print_success(msg)
+                                    drivers_changed = True
+                                else:
+                                    print_error(msg)
+                    else:
+                        print_success("Already on the latest recommended driver")
+            else:
+                # No driver loaded — install using mixed-GPU aware logic
+                print_warning("NVIDIA GPU(s) detected without active driver")
+                if yes or confirm("Install the correct NVIDIA driver for all GPUs?"):
+                    if analysis.is_mixed:
+                        console.print("  [cyan]Finding best driver for mixed GPU setup...[/cyan]")
+                        with console.status("[cyan]Installing driver compatible with all GPUs...[/cyan]"):
+                            ok, msg = install_nvidia_for_mixed_gpus(nvidia_gpus, auto_yes=True)
+                    else:
+                        console.print("  [cyan]Auto-installing recommended NVIDIA driver...[/cyan]")
+                        with console.status("[cyan]Installing NVIDIA driver (this may take a few minutes)...[/cyan]"):
+                            ok, msg = install_nvidia_driver_auto()
+
+                    if ok:
+                        print_success(msg)
+                        drivers_changed = True
+                    else:
+                        print_error(msg)
+                        # Fallback: try specific driver
+                        print_info("Trying fallback: searching specific driver packages...")
+                        from .drivers import find_best_driver_for_all_gpus
+                        best = find_best_driver_for_all_gpus(nvidia_gpus)
+                        if best:
+                            console.print(f"  [cyan]Installing {best.package}...[/cyan]")
+                            ok, msg = install_driver(best, auto_yes=True)
+                            if ok:
+                                print_success(msg)
+                                drivers_changed = True
+                            else:
+                                print_error(msg)
+
+    if amd_gpus:
+        all_have_drivers = all(g.driver_in_use for g in amd_gpus)
+
+        if all_have_drivers:
+            print_success(f"AMD driver already active: {amd_gpus[0].driver_version or amd_gpus[0].driver_in_use}")
+        else:
+            print_warning("AMD GPU(s) detected — installing ROCm stack")
+            if yes or confirm("Install ROCm for AMD GPU compute?"):
+                with console.status("[cyan]Installing ROCm (this may take several minutes)...[/cyan]"):
+                    ok, msg = setup_amd_rocm()
+                if ok:
+                    print_success(msg)
+                    drivers_changed = True
+                else:
+                    print_error(msg)
+
+    if drivers_changed:
+        console.print()
+        print_warning("A reboot may be required to activate new drivers.")
+        print_info("After reboot, run [bold]multigpu[/bold] again to verify.\n")
+
+    console.print()
+
+    # ── Step 3: System Optimizations ──
+    console.print("[bold cyan]━━━ Step 3/4: System Optimizations ━━━[/bold cyan]\n")
+
+    if yes or confirm("Apply system optimizations? (requires sudo)"):
+        with console.status("[cyan]Applying optimizations...[/cyan]"):
+            results = apply_system_optimizations(gpus)
+        print_optimization_results(results)
+    else:
+        print_info("Skipped system optimizations")
+
+    console.print()
+
+    # ── Step 4: vLLM Configuration ──
+    console.print("[bold cyan]━━━ Step 4/4: vLLM Optimal Configuration ━━━[/bold cyan]\n")
+
+    # Re-scan GPUs if drivers changed (values may have updated)
+    if drivers_changed:
+        with console.status("[cyan]Re-scanning GPUs with new drivers...[/cyan]"):
+            gpus = detect_gpus()
+
+    config = calculate_optimal_config(gpus)
+    print_vllm_config(config)
+
+    # Generate a launch script automatically
+    console.print()
+    script_path = "launch_vllm.sh"
+    script_content = config.to_script("<YOUR_MODEL>", 8000)
+    try:
+        import os
+        with open(script_path, "w") as f:
+            f.write(script_content)
+        os.chmod(script_path, 0o755)
+        print_success(f"Launch script template saved: ./{script_path}")
+        print_info("Edit the model name in the script, then run: ./launch_vllm.sh")
+    except OSError:
+        pass
+
+    console.print()
+    console.print(Panel(
+        "[bold green]Setup complete![/bold green]\n\n"
+        "  Your system is configured for optimal multi-GPU vLLM inference.\n\n"
+        "  [bold]Next steps:[/bold]\n"
+        "  1. Edit [cyan]launch_vllm.sh[/cyan] with your model name\n"
+        "  2. Run [cyan]./launch_vllm.sh[/cyan] to start inference\n"
+        "  3. Or use: [cyan]multigpu vllm launch <model>[/cyan]\n"
+        "  4. Or Docker: [cyan]multigpu docker run <model>[/cyan]",
+        title="[bold cyan]◆ All Done[/bold cyan]",
+        border_style="green",
+        padding=(1, 2),
+    ))
 
 
 # ──────────────────────────────────────────────

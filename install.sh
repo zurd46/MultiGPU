@@ -20,7 +20,7 @@ echo "  ██║╚██╔╝██║██║   ██║██║     █�
 echo "  ██║ ╚═╝ ██║╚██████╔╝███████╗██║   ██║╚██████╔╝██║     ╚██████╔╝"
 echo "  ╚═╝     ╚═╝ ╚═════╝ ╚══════╝╚═╝   ╚═╝ ╚═════╝ ╚═╝      ╚═════╝"
 echo -e "${NC}"
-echo -e "  ${BOLD}GPU Driver Manager & vLLM Optimizer - Installer${NC}"
+echo -e "  ${BOLD}GPU Driver Manager & vLLM Multi-GPU Optimizer - Installer${NC}"
 echo ""
 
 # Check Ubuntu
