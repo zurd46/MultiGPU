@@ -133,7 +133,7 @@ def auto(yes: bool) -> None:
     console.print("[bold]Running full automatic setup...[/bold]\n")
 
     # ── Step 1: Detect GPUs ──
-    console.print("[bold cyan]━━━ Step 1/4: GPU Detection ━━━[/bold cyan]\n")
+    console.print("[bold cyan]━━━ Step 1/5: GPU Detection ━━━[/bold cyan]\n")
     with console.status("[cyan]Scanning for GPUs...[/cyan]"):
         gpus = detect_gpus()
 
@@ -147,7 +147,7 @@ def auto(yes: bool) -> None:
     console.print()
 
     # ── Step 2: Install/Update Drivers ──
-    console.print("[bold cyan]━━━ Step 2/4: Driver Installation ━━━[/bold cyan]\n")
+    console.print("[bold cyan]━━━ Step 2/5: Driver Installation ━━━[/bold cyan]\n")
 
     nvidia_gpus = [g for g in gpus if g.vendor == "NVIDIA"]
     amd_gpus = [g for g in gpus if g.vendor == "AMD"]
@@ -278,7 +278,7 @@ def auto(yes: bool) -> None:
     console.print()
 
     # ── Step 3: System Optimizations ──
-    console.print("[bold cyan]━━━ Step 3/4: System Optimizations ━━━[/bold cyan]\n")
+    console.print("[bold cyan]━━━ Step 3/5: System Optimizations ━━━[/bold cyan]\n")
 
     if yes or confirm("Apply system optimizations? (requires sudo)"):
         with console.status("[cyan]Applying optimizations...[/cyan]"):
@@ -289,8 +289,64 @@ def auto(yes: bool) -> None:
 
     console.print()
 
-    # ── Step 4: vLLM Configuration ──
-    console.print("[bold cyan]━━━ Step 4/4: vLLM Optimal Configuration ━━━[/bold cyan]\n")
+    # ── Step 4: Docker + vLLM Setup ──
+    console.print("[bold cyan]━━━ Step 4/5: Docker Setup ━━━[/bold cyan]\n")
+
+    from .docker_manager import (
+        is_docker_installed,
+        is_nvidia_docker_installed,
+        install_nvidia_container_toolkit,
+        pull_vllm_image,
+    )
+
+    if not is_docker_installed():
+        print_warning("Docker is not installed")
+        if yes or confirm("Install Docker?"):
+            import subprocess as sp
+            try:
+                sp.run(["sudo", "apt-get", "install", "-y", "docker.io"], check=True, timeout=300,
+                       capture_output=True, text=True)
+                sp.run(["sudo", "systemctl", "enable", "--now", "docker"], check=False, timeout=30,
+                       capture_output=True, text=True)
+                print_success("Docker installed and started")
+            except sp.SubprocessError as e:
+                print_error(f"Docker installation failed: {e}")
+        else:
+            print_info("Skipped Docker installation")
+    else:
+        print_success("Docker is installed")
+
+    # NVIDIA Container Toolkit
+    nvidia_gpus_present = any(g.vendor == "NVIDIA" for g in gpus)
+    if nvidia_gpus_present and is_docker_installed():
+        if not is_nvidia_docker_installed():
+            print_warning("NVIDIA Container Toolkit not detected")
+            if yes or confirm("Install NVIDIA Container Toolkit for Docker GPU support?"):
+                with console.status("[cyan]Installing NVIDIA Container Toolkit...[/cyan]"):
+                    ok, msg = install_nvidia_container_toolkit()
+                if ok:
+                    print_success(msg)
+                else:
+                    print_error(msg)
+        else:
+            print_success("NVIDIA Container Toolkit is ready")
+
+    # Pull vLLM Docker image
+    if is_docker_installed():
+        console.print()
+        print_info("Pulling latest vLLM Docker image...")
+        with console.status("[cyan]Pulling vllm/vllm-openai:latest...[/cyan]"):
+            ok, msg = pull_vllm_image()
+        if ok:
+            print_success(msg)
+        else:
+            print_warning(f"Could not pull image: {msg}")
+            print_info("You can pull manually later: docker pull vllm/vllm-openai:latest")
+
+    console.print()
+
+    # ── Step 5: vLLM Configuration + docker-compose ──
+    console.print("[bold cyan]━━━ Step 5/5: vLLM Configuration ━━━[/bold cyan]\n")
 
     # Re-scan GPUs if drivers changed (values may have updated)
     if drivers_changed:
@@ -300,8 +356,25 @@ def auto(yes: bool) -> None:
     config = calculate_optimal_config(gpus)
     print_vllm_config(config)
 
-    # Generate a launch script automatically
+    # Generate docker-compose.yml automatically
     console.print()
+    from .docker_manager import DockerConfig, generate_docker_compose
+
+    docker_cfg = DockerConfig(
+        model="<YOUR_MODEL>",
+        vllm_args=config.to_cli_args(),
+        extra_env=config.to_env_dict(),
+    )
+    compose_content = generate_docker_compose(docker_cfg)
+
+    try:
+        with open("docker-compose.yml", "w") as f:
+            f.write(compose_content)
+        print_success("docker-compose.yml generated")
+    except OSError:
+        pass
+
+    # Also generate shell script as fallback
     script_path = "launch_vllm.sh"
     script_content = config.to_script("<YOUR_MODEL>", 8000)
     try:
@@ -309,20 +382,21 @@ def auto(yes: bool) -> None:
         with open(script_path, "w") as f:
             f.write(script_content)
         os.chmod(script_path, 0o755)
-        print_success(f"Launch script template saved: ./{script_path}")
-        print_info("Edit the model name in the script, then run: ./launch_vllm.sh")
+        print_success(f"Fallback launch script saved: ./{script_path}")
     except OSError:
         pass
 
     console.print()
     console.print(Panel(
         "[bold green]Setup complete![/bold green]\n\n"
-        "  Your system is configured for optimal multi-GPU vLLM inference.\n\n"
-        "  [bold]Next steps:[/bold]\n"
-        "  1. Edit [cyan]launch_vllm.sh[/cyan] with your model name\n"
-        "  2. Run [cyan]./launch_vllm.sh[/cyan] to start inference\n"
-        "  3. Or use: [cyan]multigpu vllm launch <model>[/cyan]\n"
-        "  4. Or Docker: [cyan]multigpu docker run <model>[/cyan]",
+        "  Your system is fully configured for multi-GPU vLLM inference via Docker.\n\n"
+        "  [bold]Start vLLM (Docker — recommended):[/bold]\n"
+        "  1. Edit [cyan]docker-compose.yml[/cyan] → set your model name\n"
+        "  2. Run [cyan]docker compose up -d[/cyan]\n"
+        "  3. API at: [cyan]http://localhost:8000/v1[/cyan]\n\n"
+        "  [bold]Or one-liner:[/bold]\n"
+        "  [cyan]multigpu docker run <model>[/cyan]   (auto-configures everything)\n\n"
+        "  [dim]Fallback (no Docker): ./launch_vllm.sh[/dim]",
         title="[bold cyan]◆ All Done[/bold cyan]",
         border_style="green",
         padding=(1, 2),
