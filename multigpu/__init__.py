@@ -1,3 +1,6 @@
-"""MultiGPU - Multi-GPU Driver Manager & vLLM Optimizer CLI Tool."""
+"""MultiGPU - Multi-GPU Driver Manager & vLLM/MLX Optimizer CLI Tool.
 
-__version__ = "1.0.0"
+Supports: NVIDIA/AMD/Intel (Linux + Windows + WSL) and Apple Silicon (macOS) with MLX.
+"""
+
+__version__ = "2.0.0"

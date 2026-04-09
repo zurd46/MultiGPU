@@ -1,6 +1,7 @@
 """Docker management for vLLM / MLX with multi-GPU support.
 
 On Linux: Docker with NVIDIA Container Toolkit or ROCm for GPU passthrough.
+On Windows/WSL: Docker Desktop with GPU passthrough (NVIDIA CUDA on WSL).
 On macOS: Docker has no GPU passthrough. For Apple Silicon, use native MLX-LM instead.
 """
 
@@ -12,7 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from .gpu_detect import GPUInfo, _run, IS_MACOS
+from .gpu_detect import GPUInfo, _run
+from .platform_utils import IS_MACOS, IS_LINUX, IS_WINDOWS, IS_WSL
 
 
 VLLM_DOCKER_IMAGE = "vllm/vllm-openai:latest"
@@ -185,9 +187,16 @@ def pull_vllm_image(image: str = VLLM_DOCKER_IMAGE) -> tuple[bool, str]:
 
 
 def can_use_gpu_docker() -> bool:
-    """Check if Docker GPU passthrough is available (not on macOS)."""
+    """Check if Docker GPU passthrough is available."""
     if IS_MACOS:
-        return False
+        return False  # macOS Docker has no GPU passthrough
+    if IS_WSL:
+        # WSL2: need nvidia-smi + Docker Desktop
+        return is_docker_installed() and bool(_run(["nvidia-smi"]))
+    if IS_WINDOWS:
+        # Docker Desktop for Windows with WSL2 backend
+        return is_docker_installed() and bool(_run(["nvidia-smi"]))
+    # Linux: need nvidia-container-toolkit or ROCm
     return is_docker_installed() and (is_nvidia_docker_installed() or
                                        _run(["docker", "info"]).find("runc") >= 0)
 
@@ -264,15 +273,16 @@ def start_mlx_server(model: str, port: int = 8000) -> tuple[bool, str]:
 
 def stop_mlx_server() -> tuple[bool, str]:
     """Stop the running MLX-LM server."""
-    _run(["pkill", "-f", "mlx_lm.server"])
+    from .platform_utils import kill_process_by_pattern
+    kill_process_by_pattern("mlx_lm.server")
     return True, "MLX-LM server stopped"
 
 
 def get_mlx_server_status() -> Optional[dict]:
     """Check if MLX-LM server is running."""
-    out = _run(["pgrep", "-f", "mlx_lm.server"])
-    if out:
-        pids = out.strip().splitlines()
+    from .platform_utils import find_processes
+    pids = find_processes("mlx_lm.server")
+    if pids:
         # Try health check
         health = _run(["curl", "-s", f"http://localhost:8000/v1/models"])
         return {

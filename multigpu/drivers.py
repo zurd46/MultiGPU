@@ -18,7 +18,8 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .gpu_detect import GPUInfo, _run, IS_MACOS
+from .gpu_detect import GPUInfo, _run
+from .platform_utils import IS_MACOS, IS_LINUX, IS_WINDOWS, IS_WSL
 
 
 # ──────────────────────────────────────────────────────────
@@ -321,7 +322,12 @@ def find_best_driver_for_all_gpus(gpus: list[GPUInfo]) -> Optional[DriverOption]
 
 
 def list_available_nvidia_drivers() -> list[DriverOption]:
-    """List available NVIDIA drivers from Ubuntu repos."""
+    """List available NVIDIA drivers from system repos/package managers."""
+    if IS_WINDOWS or IS_WSL:
+        return _list_windows_nvidia_drivers()
+    if not IS_LINUX:
+        return []
+
     drivers: list[DriverOption] = []
 
     # Use ubuntu-drivers to list available drivers
@@ -524,8 +530,26 @@ def list_drivers_for_gpu(gpu: GPUInfo) -> list[DriverOption]:
     return []
 
 
+def _list_windows_nvidia_drivers() -> list[DriverOption]:
+    """List NVIDIA driver info on Windows/WSL."""
+    drivers: list[DriverOption] = []
+    current = _get_current_nvidia_driver()
+    if current:
+        drivers.append(DriverOption(
+            package="NVIDIA Driver (installed)",
+            version=current,
+            vendor="NVIDIA",
+            is_recommended=True,
+            is_installed=True,
+            source="system",
+        ))
+    return drivers
+
+
 def install_driver(driver: DriverOption, auto_yes: bool = False) -> tuple[bool, str]:
     """Install a driver package. Returns (success, message)."""
+    if IS_WINDOWS:
+        return False, "On Windows, please install GPU drivers via NVIDIA App or windows Update."
     cmd = ["sudo", "apt-get", "install", "-y" if auto_yes else "", driver.package]
     cmd = [c for c in cmd if c]  # remove empty strings
 
@@ -546,7 +570,9 @@ def install_driver(driver: DriverOption, auto_yes: bool = False) -> tuple[bool, 
 
 
 def install_nvidia_driver_auto() -> tuple[bool, str]:
-    """Auto-install the recommended NVIDIA driver via ubuntu-drivers."""
+    """Auto-install the recommended NVIDIA driver."""
+    if IS_WINDOWS or IS_WSL:
+        return False, "On Windows/WSL, install NVIDIA drivers via NVIDIA App or https://www.nvidia.com/drivers"
     try:
         result = subprocess.run(
             ["sudo", "ubuntu-drivers", "autoinstall"],
@@ -591,6 +617,9 @@ def install_nvidia_for_mixed_gpus(gpus: list[GPUInfo], auto_yes: bool = False) -
 
 def setup_nvidia_persistence() -> tuple[bool, str]:
     """Enable NVIDIA persistence mode for better performance."""
+    if IS_WINDOWS:
+        # On Windows, persistence mode is typically enabled by default
+        return True, "Persistence mode managed by Windows driver"
     out = _run(["sudo", "nvidia-smi", "-pm", "1"])
     if "Enabled" in out:
         return True, "NVIDIA persistence mode enabled"
@@ -598,7 +627,9 @@ def setup_nvidia_persistence() -> tuple[bool, str]:
 
 
 def setup_amd_rocm() -> tuple[bool, str]:
-    """Install ROCm stack for AMD GPUs."""
+    """Install ROCm stack for AMD GPUs (Linux only)."""
+    if IS_WINDOWS:
+        return False, "On Windows, install AMD Adrenalin drivers from https://www.amd.com/en/support"
     try:
         result = subprocess.run(
             ["sudo", "apt-get", "install", "-y", "rocm-dkms", "rocm-libs", "rocm-dev"],

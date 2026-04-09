@@ -1,7 +1,8 @@
 #!/bin/bash
 # ============================================
 # MultiGPU - Cross-Platform Installation Script
-# Supports: Ubuntu/Debian (Linux) and macOS (Apple Silicon)
+# Supports: Ubuntu/Debian (Linux), WSL, and macOS (Apple Silicon)
+# For Windows: use install.ps1 (PowerShell)
 # ============================================
 
 set -e
@@ -131,9 +132,17 @@ if [ "$OS" = "Darwin" ]; then
 
 elif command -v apt-get &> /dev/null; then
     # ──────────────────────────────────────────
-    # Linux (Ubuntu/Debian) Installation
+    # Linux / WSL (Ubuntu/Debian) Installation
     # ──────────────────────────────────────────
-    echo -e "  ${CYAN}Platform:${NC} Linux ($(uname -m))"
+
+    # Detect WSL
+    IS_WSL=false
+    if grep -qi microsoft /proc/version 2>/dev/null; then
+        IS_WSL=true
+        echo -e "  ${CYAN}Platform:${NC} WSL (Windows Subsystem for Linux) ($(uname -m))"
+    else
+        echo -e "  ${CYAN}Platform:${NC} Linux ($(uname -m))"
+    fi
     echo ""
 
     echo -e "${CYAN}[1/4]${NC} Checking system dependencies..."
@@ -159,13 +168,26 @@ elif command -v apt-get &> /dev/null; then
         echo -e "  ${GREEN}✓${NC} All system dependencies present"
     fi
 
-    # Check for ubuntu-drivers-common
-    if ! command -v ubuntu-drivers &> /dev/null; then
-        echo -e "${CYAN}[2/4]${NC} Installing ubuntu-drivers-common..."
-        sudo apt-get install -y ubuntu-drivers-common
-        echo -e "  ${GREEN}✓${NC} ubuntu-drivers-common installed"
+    if [ "$IS_WSL" = true ]; then
+        echo -e "${CYAN}[2/4]${NC} Checking WSL GPU support..."
+        # In WSL, NVIDIA drivers come from Windows host
+        if command -v nvidia-smi &> /dev/null; then
+            NVIDIA_VER=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1)
+            echo -e "  ${GREEN}✓${NC} NVIDIA driver accessible via WSL: ${NVIDIA_VER}"
+            echo -e "  ${GREEN}✓${NC} (Driver installed on Windows host — no Linux driver needed)"
+        else
+            echo -e "  ${YELLOW}⚠${NC} No NVIDIA GPU detected in WSL"
+            echo -e "  ${YELLOW}⚠${NC} Install NVIDIA CUDA on WSL: https://docs.nvidia.com/cuda/wsl-user-guide/"
+        fi
     else
-        echo -e "${CYAN}[2/4]${NC} ${GREEN}✓${NC} ubuntu-drivers-common present"
+        # Check for ubuntu-drivers-common
+        if ! command -v ubuntu-drivers &> /dev/null; then
+            echo -e "${CYAN}[2/4]${NC} Installing ubuntu-drivers-common..."
+            sudo apt-get install -y ubuntu-drivers-common
+            echo -e "  ${GREEN}✓${NC} ubuntu-drivers-common installed"
+        else
+            echo -e "${CYAN}[2/4]${NC} ${GREEN}✓${NC} ubuntu-drivers-common present"
+        fi
     fi
 
     echo -e "${CYAN}[3/4]${NC} Installing MultiGPU CLI tool..."
@@ -196,17 +218,28 @@ elif command -v apt-get &> /dev/null; then
     echo ""
     echo -e "${GREEN}${BOLD}Installation complete!${NC}"
     echo ""
-    echo -e "  ${BOLD}Quick Start:${NC}"
-    echo -e "    ${CYAN}multigpu${NC}              Show all commands"
-    echo -e "    ${CYAN}multigpu detect${NC}       Detect all GPUs"
-    echo -e "    ${CYAN}multigpu drivers${NC}      List & install drivers"
-    echo -e "    ${CYAN}multigpu vllm${NC}         Optimize vLLM for your GPUs"
-    echo -e "    ${CYAN}multigpu docker run${NC}   Run vLLM in Docker"
-    echo -e "    ${CYAN}multigpu api${NC}          Manage API & tunnels"
-    echo -e "    ${CYAN}multigpu status${NC}       Full system status"
+    if [ "$IS_WSL" = true ]; then
+        echo -e "  ${BOLD}Quick Start (WSL):${NC}"
+        echo -e "    ${CYAN}multigpu${NC}              Show all commands"
+        echo -e "    ${CYAN}multigpu detect${NC}       Detect GPUs via WSL"
+        echo -e "    ${CYAN}multigpu vllm${NC}         Optimize vLLM for your GPUs"
+        echo -e "    ${CYAN}multigpu docker run${NC}   Run vLLM in Docker (via WSL)"
+        echo -e "    ${CYAN}multigpu status${NC}       Full system status"
+    else
+        echo -e "  ${BOLD}Quick Start:${NC}"
+        echo -e "    ${CYAN}multigpu${NC}              Show all commands"
+        echo -e "    ${CYAN}multigpu detect${NC}       Detect all GPUs"
+        echo -e "    ${CYAN}multigpu drivers${NC}      List & install drivers"
+        echo -e "    ${CYAN}multigpu vllm${NC}         Optimize vLLM for your GPUs"
+        echo -e "    ${CYAN}multigpu docker run${NC}   Run vLLM in Docker"
+        echo -e "    ${CYAN}multigpu api${NC}          Manage API & tunnels"
+        echo -e "    ${CYAN}multigpu status${NC}       Full system status"
+    fi
     echo ""
 
 else
-    echo -e "${RED}✗ Unsupported platform. This installer supports macOS and Ubuntu/Debian.${NC}"
+    echo -e "${RED}✗ Unsupported platform.${NC}"
+    echo -e "  This installer supports macOS, Ubuntu/Debian Linux, and WSL."
+    echo -e "  For Windows, use: ${CYAN}install.ps1${NC} (PowerShell)"
     exit 1
 fi

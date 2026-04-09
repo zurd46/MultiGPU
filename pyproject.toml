@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "multigpu"
 version = "1.0.0"
-description = "Multi-GPU Driver Manager & vLLM Multi-GPU Optimizer CLI Tool"
+description = "Multi-GPU Driver Manager & vLLM / MLX Multi-GPU Inference Optimizer — NVIDIA, AMD, Intel (Linux) and Apple Silicon (macOS)"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.9"
@@ -21,7 +21,12 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS :: MacOS X",
+    "Operating System :: MacOS :: MacOS X :: ARM64",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
     "Topic :: System :: Hardware",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
@@ -35,6 +40,9 @@ multigpu = "multigpu.cli:main"
 
 [project.optional-dependencies]
 mlx = ["mlx>=0.4", "mlx-lm>=0.4"]
+mlx-vision = ["mlx-vlm>=0.1"]
+mlx-audio = ["mlx-audio>=0.1"]
+mlx-full = ["mlx>=0.4", "mlx-lm>=0.4", "mlx-vlm>=0.1", "mlx-audio>=0.1"]
 dev = ["pytest", "ruff"]
 
 [tool.setuptools.packages.find]

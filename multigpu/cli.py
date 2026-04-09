@@ -1,14 +1,14 @@
 """MultiGPU CLI - GPU Driver Manager & Inference Optimizer.
 
-Supports: NVIDIA/AMD/Intel (Linux) and Apple Silicon (macOS) with MLX.
+Supports: NVIDIA/AMD/Intel (Linux + Windows + WSL) and Apple Silicon (macOS) with MLX.
 
 Usage:
     multigpu detect          Detect and display all GPUs
     multigpu drivers         List & install GPU drivers / MLX framework
-    multigpu vllm            Configure & optimize vLLM (Linux) or MLX-LM (macOS)
+    multigpu vllm            Configure & optimize vLLM or MLX-LM
     multigpu mlx             Run MLX-LM server on Apple Silicon
     multigpu api             Manage API endpoints
-    multigpu docker          Run vLLM in Docker with GPUs (Linux)
+    multigpu docker          Run vLLM in Docker with GPUs
     multigpu optimize        Apply system optimizations
     multigpu status          Show full system status
 """
@@ -24,7 +24,7 @@ from rich.panel import Panel
 from rich import box
 
 from . import __version__
-from .gpu_detect import IS_MACOS
+from .platform_utils import IS_MACOS, IS_LINUX, IS_WINDOWS, IS_WSL, get_platform_name
 
 console = Console()
 

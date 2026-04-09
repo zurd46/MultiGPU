@@ -36,11 +36,10 @@ def print_banner(small: bool = False) -> None:
 
 def print_gpu_table(gpus: list) -> None:
     """Print a rich table of detected GPUs."""
-    import platform
-    is_macos = platform.system() == "Darwin"
+    from .platform_utils import IS_MACOS
 
     if not gpus:
-        if is_macos:
+        if IS_MACOS:
             hint = "Run [cyan]system_profiler SPDisplaysDataType[/cyan] to check GPU visibility"
         else:
             hint = "Make sure lspci is installed: [cyan]sudo apt install pciutils[/cyan]"
@@ -317,12 +316,13 @@ def print_startup_dashboard(gpus: list, driver_map: dict, vllm_cfg, readiness: d
     console.print(Rule("[bold cyan] System Scan [/bold cyan]", style="cyan"))
     console.print()
 
-    import platform
-    is_macos = platform.system() == "Darwin"
+    from .platform_utils import IS_MACOS, IS_WINDOWS
 
     if not gpus:
-        if is_macos:
+        if IS_MACOS:
             hint = "  Run [cyan]system_profiler SPDisplaysDataType[/cyan] to verify GPU visibility"
+        elif IS_WINDOWS:
+            hint = "  Check Device Manager or run [cyan]nvidia-smi[/cyan] to verify GPU visibility"
         else:
             hint = ("  Ensure your GPUs are properly seated and visible to the OS.\n"
                     "  Install pciutils if missing: [cyan]sudo apt install pciutils[/cyan]")
@@ -541,11 +541,10 @@ def print_startup_dashboard(gpus: list, driver_map: dict, vllm_cfg, readiness: d
 
 def _print_commands_hint() -> None:
     """Print the quick commands reference."""
-    import platform
-    is_macos = platform.system() == "Darwin"
+    from .platform_utils import IS_MACOS, IS_WINDOWS
 
     console.print()
-    if is_macos:
+    if IS_MACOS:
         console.print(Panel(
             "  [cyan]multigpu detect[/cyan]                   Detect Apple Silicon GPU & Metal\n"
             "  [cyan]multigpu drivers[/cyan]                  Check Metal & MLX framework status\n"

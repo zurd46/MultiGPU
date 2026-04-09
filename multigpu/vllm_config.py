@@ -15,7 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from .gpu_detect import GPUInfo, _run, IS_MACOS
+from .gpu_detect import GPUInfo, _run
+from .platform_utils import IS_MACOS, IS_LINUX, IS_WINDOWS, IS_WSL
 
 
 @dataclass
@@ -499,6 +500,10 @@ def apply_system_optimizations(gpus: list[GPUInfo]) -> list[tuple[str, bool, str
     if apple_gpus:
         return _apply_macos_optimizations(apple_gpus)
 
+    # Windows optimizations
+    if IS_WINDOWS:
+        return _apply_windows_optimizations(gpus)
+
     nvidia_gpus = [g for g in gpus if g.vendor == "NVIDIA"]
 
     if nvidia_gpus:
@@ -522,7 +527,7 @@ def apply_system_optimizations(gpus: list[GPUInfo]) -> list[tuple[str, bool, str
                 "Disable with: sudo nvidia-smi -e 0 (requires reboot)",
             ))
 
-    # System-level optimizations
+    # Linux/WSL system-level optimizations
     # Disable CPU frequency scaling
     gov_path = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
     if gov_path.exists():
@@ -547,9 +552,72 @@ def apply_system_optimizations(gpus: list[GPUInfo]) -> list[tuple[str, bool, str
             pass
 
     # Check IOMMU
-    iommu = _run(["bash", "-c", "dmesg | grep -i iommu | head -3"])
-    if iommu:
-        results.append(("IOMMU", True, "IOMMU detected in system"))
+    if not IS_WSL:
+        iommu = _run(["bash", "-c", "dmesg | grep -i iommu | head -3"])
+        if iommu:
+            results.append(("IOMMU", True, "IOMMU detected in system"))
+
+    # WSL-specific notes
+    if IS_WSL:
+        results.append(("WSL Mode", True, "Running under WSL — GPU via CUDA on WSL"))
+        # Check WSL GPU support
+        nvidia_out = _run(["nvidia-smi"])
+        if nvidia_out:
+            results.append(("WSL CUDA", True, "NVIDIA GPU accessible via WSL"))
+        else:
+            results.append(("WSL CUDA", False, "No NVIDIA GPU detected in WSL"))
+
+    return results
+
+
+def _apply_windows_optimizations(gpus: list[GPUInfo]) -> list[tuple[str, bool, str]]:
+    """Apply Windows-specific optimizations for GPU inference."""
+    results: list[tuple[str, bool, str]] = []
+
+    nvidia_gpus = [g for g in gpus if g.vendor == "NVIDIA"]
+
+    # Check NVIDIA driver
+    if nvidia_gpus:
+        out = _run(["nvidia-smi"])
+        if out:
+            results.append(("NVIDIA Driver", True, "NVIDIA driver detected and working"))
+            # Persistence mode is usually on by default on Windows
+            results.append(("Persistence Mode", True, "Managed by Windows driver"))
+        else:
+            results.append(("NVIDIA Driver", False, "nvidia-smi not found — install NVIDIA drivers"))
+
+    # Check Windows power plan
+    power_out = _run(["powershell", "-NoProfile", "-Command",
+                      "(Get-CimInstance -ClassName Win32_OperatingSystem).PowerManagementCapabilities"])
+    power_plan = _run(["powershell", "-NoProfile", "-Command",
+                       "powercfg /getactivescheme"])
+    if "High performance" in power_plan or "Ultimate" in power_plan:
+        results.append(("Power Plan", True, f"Active: {power_plan.split(':')[-1].strip() if ':' in power_plan else 'OK'}"))
+    else:
+        results.append(("Power Plan", False,
+                        "Set to 'High performance' for best inference: "
+                        "powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"))
+
+    # Check Windows version for WSL2
+    win_ver = _run(["powershell", "-NoProfile", "-Command",
+                    "[System.Environment]::OSVersion.Version.ToString()"])
+    results.append(("Windows Version", True, f"Windows {win_ver}"))
+
+    # Check Docker Desktop
+    docker_out = _run(["docker", "--version"])
+    if docker_out:
+        results.append(("Docker", True, f"{docker_out} installed"))
+    else:
+        results.append(("Docker", False, "Install Docker Desktop for containerized inference"))
+
+    # Check Python
+    python_out = _run(["python", "--version"])
+    python3_out = _run(["python3", "--version"])
+    py_ver = python_out or python3_out
+    if py_ver:
+        results.append(("Python", True, py_ver))
+    else:
+        results.append(("Python", False, "Python not found"))
 
     return results
 

@@ -1,145 +1,226 @@
 # MultiGPU
 
-**GPU Driver Manager & vLLM Multi-GPU Optimizer**
+**GPU Driver Manager & vLLM / MLX Multi-GPU Inference Optimizer**
 
-A powerful CLI tool that automatically detects all GPUs (NVIDIA, AMD, Intel), installs the correct drivers, and optimizes multi-GPU setups for vLLM inference. One command does everything.
+A cross-platform CLI tool that detects GPUs, manages drivers, and optimizes AI inference configurations for NVIDIA (Linux/Windows/WSL), AMD (Linux), Intel (Linux), and **Apple Silicon (macOS) with MLX**.
 
-```
- ███╗   ███╗██╗   ██╗██╗  ████████╗██╗ ██████╗ ██████╗ ██╗   ██╗
- ████╗ ████║██║   ██║██║  ╚══██╔══╝██║██╔════╝ ██╔══██╗██║   ██║
- ██╔████╔██║██║   ██║██║     ██║   ██║██║  ███╗██████╔╝██║   ██║
- ██║╚██╔╝██║██║   ██║██║     ██║   ██║██║   ██║██╔═══╝ ██║   ██║
- ██║ ╚═╝ ██║╚██████╔╝███████╗██║   ██║╚██████╔╝██║     ╚██████╔╝
- ╚═╝     ╚═╝ ╚═════╝ ╚══════╝╚═╝   ╚═╝ ╚═════╝ ╚═╝      ╚═════╝
-```
+## ✨ Features
 
-## Installation
+| Feature | Linux | macOS | Windows | WSL |
+|---------|:-----:|:-----:|:-------:|:---:|
+| GPU Detection (NVIDIA/AMD/Intel) | ✅ | — | ✅ | ✅ |
+| Apple Silicon GPU Detection | — | ✅ | — | — |
+| MLX / MLX-LM Inference | — | ✅ | — | — |
+| Driver Installation & Management | ✅ | ✅ (MLX) | ℹ️ Info | ℹ️ Info |
+| Mixed NVIDIA GPU Analysis | ✅ | — | ✅ | ✅ |
+| vLLM Configuration & Optimization | ✅ | — | ✅ | ✅ |
+| Docker + GPU Passthrough | ✅ | — | ✅ | ✅ |
+| MLX-LM Native Server | — | ✅ | — | — |
+| API Key Management | ✅ | ✅ | ✅ | ✅ |
+| ngrok Tunnels | ✅ | ✅ | ✅ | ✅ |
+| System Optimizations | ✅ | ✅ | ✅ | ✅ |
+
+## 🚀 Quick Start
+
+### macOS (Apple Silicon)
 
 ```bash
-git clone https://github.com/zurd46/multigpu.git
-cd multigpu
-chmod +x install.sh
+# Install
 ./install.sh
+
+# Or manually
+pip install -e .
+pip install mlx mlx-lm
+
+# Use
+multigpu                              # Show system dashboard
+multigpu mlx run mlx-community/Llama-3.1-8B-Instruct-4bit
 ```
 
-Or manually:
-```bash
-pip install .
-```
-
-## Quick Start
-
-### Just run it — everything happens automatically
-
-```bash
-multigpu
-```
-
-On every start, MultiGPU automatically:
-- Scans all GPUs (any vendor)
-- Shows VRAM, driver status, PCIe config, temperature per GPU
-- Checks driver availability for each GPU model
-- Calculates optimal vLLM settings (tensor parallelism, memory, dtype)
-- Shows readiness status for multi-GPU inference
-
-### One-command full setup
+### Linux (Ubuntu/Debian)
 
 ```bash
-multigpu auto
+# Install
+./install.sh
+
+# Use
+multigpu                              # Show system dashboard
+multigpu auto                         # Full automatic setup
+multigpu docker run meta-llama/Llama-3.1-8B-Instruct
 ```
 
-This single command does everything:
-1. Detects all GPUs
-2. Installs/updates the correct driver for each GPU (real `apt` installation via `ubuntu-drivers` / package manager)
-3. Applies system optimizations (persistence mode, CPU governor, NCCL tuning)
-4. Calculates and shows optimal vLLM configuration
-5. Generates a ready-to-use `launch_vllm.sh` script
+### Windows (PowerShell)
 
-Skip all prompts with `-y`:
+```powershell
+# Install
+.\install.ps1
+
+# Use
+multigpu                              # Show system dashboard
+multigpu detect                       # Detect GPUs
+multigpu status                       # Full status
+```
+
+### WSL (Windows Subsystem for Linux)
+
 ```bash
-multigpu auto -y
+# Inside WSL Ubuntu
+./install.sh                          # Auto-detects WSL
+multigpu detect                       # GPUs via CUDA on WSL
+multigpu docker run <model>           # Docker with GPU passthrough
 ```
 
-## All Commands
+## 📋 Commands
 
-| Command | What it does |
+| Command | Description |
 |---------|-------------|
-| `multigpu` | **Auto-scan**: detect GPUs, drivers, VRAM, vLLM settings |
-| `multigpu auto` | **Full setup**: install drivers + optimize + configure vLLM |
-| `multigpu auto -y` | Same as above, no prompts |
+| `multigpu` | Show full system dashboard |
+| `multigpu auto` | Automatic setup (detect → drivers → optimize → config) |
 | `multigpu detect` | Detect and display all GPUs |
-| `multigpu detect --json` | Output GPU info as JSON |
-| `multigpu drivers` | List available drivers per GPU |
-| `multigpu drivers install --auto` | Auto-install recommended NVIDIA driver |
-| `multigpu drivers install nvidia-driver-550` | Install specific driver package |
-| `multigpu vllm config` | Show optimal vLLM configuration |
+| `multigpu drivers` | List available drivers for all GPUs |
+| `multigpu drivers install --auto` | Auto-install best GPU driver / MLX |
+| `multigpu vllm` | Show optimal vLLM / MLX configuration |
 | `multigpu vllm launch <model>` | Generate optimized launch command |
-| `multigpu vllm script <model>` | Generate launch script file |
+| `multigpu vllm script <model>` | Save launch script to file |
+| `multigpu mlx run <model>` | Start MLX-LM server (macOS) |
+| `multigpu mlx status` | Check MLX-LM server status |
 | `multigpu docker run <model>` | Run vLLM in Docker with all GPUs |
 | `multigpu docker compose <model>` | Generate docker-compose.yml |
-| `multigpu docker setup` | Install Docker + NVIDIA Container Toolkit |
 | `multigpu api set-key --generate` | Generate API authentication key |
-| `multigpu api ngrok-start` | Expose API via ngrok tunnel |
+| `multigpu api ngrok-start` | Start ngrok tunnel for remote access |
 | `multigpu optimize` | Apply system-level optimizations |
 | `multigpu status` | Full system status dashboard |
 
-## How Driver Installation Works
+## 🍎 Apple Silicon / MLX Support
 
-MultiGPU uses **real system package management** — no fake or simulated installs:
+MultiGPU provides **full Apple Silicon support** with MLX framework integration:
 
-- **NVIDIA GPUs**: Uses `ubuntu-drivers autoinstall` to install the recommended driver for your exact GPU model, or `apt-get install nvidia-driver-XXX` for specific versions
-- **AMD GPUs**: Installs the ROCm stack (`rocm-dkms`, `rocm-libs`) via apt for compute workloads
-- **Intel GPUs**: Installs `intel-media-va-driver` and related packages via apt
+### What's Supported
 
-Driver packages come from official Ubuntu/Debian repositories and vendor PPAs.
+- **GPU Detection**: Detects Apple Silicon GPU via `system_profiler`, including chip name (M1/M2/M3/M4), GPU core count, Neural Engine cores, and unified memory size
+- **MLX Framework**: Auto-installs and manages Apple's MLX machine learning framework
+- **MLX-LM Server**: Native OpenAI-compatible API server for running LLMs on Apple Silicon
+- **Metal Acceleration**: Full Metal GPU acceleration for inference
+- **Model Recommendations**: Suggests MLX-optimized models from `mlx-community` on HuggingFace
+- **Memory-Aware Config**: Automatically configures based on unified memory size (8GB → 192GB)
+- **bfloat16 Support**: Auto-detects M3+ chips for bfloat16 inference
+- **Quantization Guidance**: Recommends 4-bit/8-bit quantization based on available memory
 
-## How vLLM Optimization Works
+### Apple Silicon Example
 
-MultiGPU analyzes your hardware and calculates:
+```bash
+# One-command setup
+multigpu auto
 
-- **Tensor Parallelism**: Automatically set to match GPU count (when VRAM is similar)
-- **GPU Memory Utilization**: Tuned based on VRAM size (85-95%)
-- **Data Type**: `bfloat16` for Ampere+ (sm_80+), `float16` for Volta/Turing
-- **Max Context Length**: Based on total VRAM across all GPUs
-- **NCCL Settings**: P2P, NVLink detection, NUMA-aware configuration
-- **Concurrent Sequences**: Scaled based on available VRAM
+# Run a model
+multigpu mlx run mlx-community/Llama-3.1-8B-Instruct-4bit
 
-## Features
-
-| Feature | Description |
-|---------|-------------|
-| **Auto Dashboard** | Full system scan on every startup |
-| **One-Command Setup** | `multigpu auto` does everything |
-| **GPU Detection** | Detects NVIDIA, AMD, Intel GPUs via lspci + vendor tools |
-| **Real Driver Install** | Installs actual drivers via apt/ubuntu-drivers |
-| **Multi-GPU Topology** | NVLink, PCIe, NUMA node detection |
-| **vLLM Optimizer** | Tensor parallelism, memory, dtype, NCCL tuning |
-| **API Security** | API key generation, bearer auth, CORS |
-| **ngrok Tunnels** | Secure API tunneling with auth |
-| **Docker Support** | vLLM in Docker with GPU passthrough |
-| **System Tuning** | CPU governor, persistence mode, hugepages |
-
-## Requirements
-
-- **OS**: Linux (Ubuntu 20.04+, Debian 11+ recommended)
-- **Python**: 3.9+
-- **System**: `lspci` (pciutils package)
-- **Optional**: `ubuntu-drivers-common`, Docker, ngrok
-
-## Architecture
-
-```
-multigpu/
-├── __init__.py          # Package version
-├── cli.py               # Main CLI with auto-scan dashboard
-├── gpu_detect.py        # GPU detection (all vendors)
-├── drivers.py           # Real driver installation via apt
-├── vllm_config.py       # vLLM optimization engine
-├── api_manager.py       # API auth & ngrok tunnels
-├── docker_manager.py    # Docker container management
-└── ui.py                # Rich terminal UI components
+# API is now available at http://localhost:8000/v1
+curl http://localhost:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model": "mlx-community/Llama-3.1-8B-Instruct-4bit", "messages": [{"role": "user", "content": "Hello!"}]}'
 ```
 
-## License
+### Suggested Models by Memory
 
-MIT
+| Memory | Model | Quantization |
+|--------|-------|-------------|
+| 8 GB | SmolLM2-1.7B-Instruct | 4-bit |
+| 16 GB | Llama-3.1-8B-Instruct | 4-bit |
+| 32 GB | Qwen2.5-32B-Instruct | 4-bit |
+| 64 GB | Llama-3.1-70B-Instruct | 8-bit |
+| 96 GB | Qwen2.5-72B-Instruct | 4-bit |
+| 192 GB | Llama-3.1-405B-Instruct | 4-bit |
+
+## 🖥️ Platform Architecture
+
+### `platform_utils.py` — Cross-Platform Utilities
+
+Central module that provides:
+- `IS_MACOS`, `IS_LINUX`, `IS_WINDOWS`, `IS_WSL` — Platform booleans
+- `IS_APPLE_SILICON` — Apple Silicon detection
+- `ARCH` — System architecture
+- `get_platform_name()` — Human-readable platform name
+- `find_processes()` / `kill_process_by_pattern()` — Cross-platform process management
+
+### GPU Detection Flow
+
+```
+macOS    → system_profiler (SPDisplaysDataType) → Apple GPU
+Windows  → nvidia-smi + WMI/PowerShell           → NVIDIA/AMD/Intel
+Linux    → lspci + nvidia-smi                    → NVIDIA/AMD/Intel
+WSL      → nvidia-smi (via Windows host)         → NVIDIA
+```
+
+### Inference Backend Selection
+
+```
+Apple Silicon  → MLX-LM (Metal GPU acceleration)
+NVIDIA GPUs    → vLLM (CUDA/NCCL tensor parallelism)
+AMD GPUs       → vLLM (ROCm)
+```
+
+## 🔧 Mixed NVIDIA GPU Support
+
+When you have multiple NVIDIA GPUs from different generations:
+
+```
+GPU 0: RTX 3090 (Ampere)     → needs driver 470+
+GPU 1: RTX 5060 Ti (Blackwell) → needs driver 570+
+```
+
+MultiGPU automatically:
+1. Detects each GPU's architecture via PCI device ID
+2. Calculates the minimum driver version for ALL GPUs
+3. Finds and installs the correct unified driver
+4. Warns about incompatible combinations (e.g., Kepler + Blackwell)
+5. Configures tensor parallelism optimally
+
+## 🐳 Docker GPU Support
+
+### Linux
+```bash
+multigpu docker setup                    # Install Docker + NVIDIA Container Toolkit
+multigpu docker run <model>              # Start vLLM with all GPUs
+```
+
+### WSL
+```bash
+# Docker Desktop for Windows with WSL2 backend required
+multigpu docker run <model>              # GPU passthrough via CUDA on WSL
+```
+
+### macOS
+Docker on macOS does **not** support GPU passthrough. Use native MLX-LM instead:
+```bash
+multigpu mlx run <model>
+```
+
+## 📦 Installation
+
+### From Source
+
+```bash
+git clone https://github.com/zurd46/MultiGPU.git
+cd MultiGPU
+
+# macOS / Linux / WSL
+./install.sh
+
+# Windows
+.\install.ps1
+
+# Or with pip
+pip install -e .
+```
+
+### Requirements
+
+- **Python 3.9+**
+- **macOS**: Apple Silicon (M1+) for MLX
+- **Linux**: `pciutils` for GPU detection, `ubuntu-drivers-common` for driver management
+- **Windows**: PowerShell 5.1+, NVIDIA drivers for GPU support
+
+## 📄 License
+
+MIT License — see [LICENSE](LICENSE).

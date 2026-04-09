@@ -1,4 +1,7 @@
-"""vLLM API endpoint management with authentication and ngrok tunnels."""
+"""vLLM / MLX-LM API endpoint management with authentication and ngrok tunnels.
+
+Supports Linux, macOS, Windows, and WSL.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +17,7 @@ from pathlib import Path
 from typing import Optional
 
 from .gpu_detect import _run
+from .platform_utils import IS_MACOS, IS_LINUX, IS_WINDOWS, IS_WSL, kill_process_by_pattern, find_processes
 
 CONFIG_DIR = Path.home() / ".config" / "multigpu"
 CONFIG_FILE = CONFIG_DIR / "api_config.json"
@@ -97,11 +101,58 @@ def hash_api_key(key: str) -> str:
 
 def is_ngrok_installed() -> bool:
     """Check if ngrok is installed."""
-    return bool(_run(["which", "ngrok"]))
+    import shutil
+    return bool(shutil.which("ngrok"))
 
 
 def install_ngrok() -> tuple[bool, str]:
-    """Install ngrok on Ubuntu."""
+    """Install ngrok on the current platform."""
+    if IS_WINDOWS:
+        # Windows: try Chocolatey first, then winget
+        import shutil
+        if shutil.which("choco"):
+            result = subprocess.run(
+                ["choco", "install", "ngrok", "-y"],
+                capture_output=True, text=True, timeout=120,
+            )
+            if result.returncode == 0:
+                return True, "ngrok installed via Chocolatey"
+        if shutil.which("winget"):
+            result = subprocess.run(
+                ["winget", "install", "ngrok.ngrok", "--accept-source-agreements", "--accept-package-agreements"],
+                capture_output=True, text=True, timeout=120,
+            )
+            if result.returncode == 0:
+                return True, "ngrok installed via winget"
+        return False, "Install ngrok manually from https://ngrok.com/download or use choco/winget"
+
+    if IS_MACOS:
+        # macOS: try Homebrew first
+        import shutil
+        if shutil.which("brew"):
+            result = subprocess.run(
+                ["brew", "install", "ngrok/ngrok/ngrok"],
+                capture_output=True, text=True, timeout=120,
+            )
+            if result.returncode == 0:
+                return True, "ngrok installed via Homebrew"
+        # Fallback: download binary
+        try:
+            subprocess.run(
+                ["curl", "-sSL",
+                 "https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-darwin-arm64.zip",
+                 "-o", "/tmp/ngrok.zip"],
+                capture_output=True, text=True, timeout=60,
+            )
+            subprocess.run(
+                ["unzip", "-o", "/tmp/ngrok.zip", "-d", "/usr/local/bin/"],
+                capture_output=True, text=True, timeout=30,
+            )
+            return True, "ngrok installed (macOS ARM64 binary)"
+        except (subprocess.SubprocessError, FileNotFoundError) as e:
+            return False, f"Failed to install ngrok: {e}"
+
+    # Linux (Ubuntu/Debian)
     commands = [
         ["sudo", "bash", "-c",
          "curl -sSL https://ngrok-agent.s3.amazonaws.com/ngrok.asc | "
@@ -180,7 +231,7 @@ def start_ngrok_tunnel(tunnel: NgrokTunnel) -> tuple[bool, str]:
 
 def stop_ngrok_tunnels() -> tuple[bool, str]:
     """Stop all running ngrok tunnels."""
-    out = _run(["pkill", "-f", "ngrok"])
+    kill_process_by_pattern("ngrok")
     return True, "All ngrok tunnels stopped"
 
 
@@ -241,10 +292,9 @@ def is_vllm_running() -> Optional[dict]:
     if out:
         return {"status": "running", "health": out}
 
-    # Check for process
-    out = _run(["pgrep", "-f", "vllm.entrypoints"])
-    if out:
-        pids = out.strip().splitlines()
+    # Check for process (cross-platform)
+    pids = find_processes("vllm.entrypoints")
+    if pids:
         return {"status": "running", "pids": pids}
 
     return None
@@ -252,5 +302,5 @@ def is_vllm_running() -> Optional[dict]:
 
 def stop_vllm_server() -> tuple[bool, str]:
     """Stop the running vLLM server."""
-    out = _run(["pkill", "-f", "vllm.entrypoints"])
+    kill_process_by_pattern("vllm.entrypoints")
     return True, "vLLM server stop signal sent"

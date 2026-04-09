@@ -1,6 +1,6 @@
 """GPU detection module - detects all GPUs regardless of manufacturer.
 
-Supports: NVIDIA (Linux), AMD (Linux), Intel (Linux), Apple Silicon (macOS).
+Supports: NVIDIA, AMD, Intel (Linux + Windows + WSL), Apple Silicon (macOS).
 """
 
 from __future__ import annotations
@@ -14,8 +14,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-
-IS_MACOS = platform.system() == "Darwin"
+from .platform_utils import (
+    IS_MACOS, IS_LINUX, IS_WINDOWS, IS_WSL, IS_APPLE_SILICON, ARCH,
+)
 
 
 @dataclass
@@ -388,11 +389,122 @@ def _get_apple_thermal() -> Optional[int]:
     return None
 
 
+def _detect_windows_gpus() -> list[GPUInfo]:
+    """Detect GPUs on Windows using nvidia-smi and WMI/PowerShell."""
+    gpus: list[GPUInfo] = []
+    gpu_index = 0
+
+    # ── NVIDIA GPUs via nvidia-smi (works on Windows) ──
+    nvidia_out = _run(["nvidia-smi",
+        "--query-gpu=name,memory.total,driver_version,temperature.gpu,power.limit,gpu_uuid,compute_cap",
+        "--format=csv,noheader,nounits"])
+    if nvidia_out:
+        for line in nvidia_out.splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            if len(parts) < 7:
+                continue
+            model = parts[0]
+            vram_mb = 0
+            try:
+                vram_mb = int(float(parts[1]))
+            except (ValueError, IndexError):
+                pass
+            driver_ver = parts[2] if len(parts) > 2 else ""
+            temp = None
+            try:
+                temp = int(parts[3])
+            except (ValueError, IndexError):
+                pass
+            power = None
+            try:
+                power = float(parts[4])
+            except (ValueError, IndexError):
+                pass
+            uuid = parts[5] if len(parts) > 5 else ""
+            compute_cap = parts[6] if len(parts) > 6 else ""
+
+            gpu = GPUInfo(
+                index=gpu_index,
+                pci_slot=f"nvidia-{gpu_index}",
+                vendor="NVIDIA",
+                vendor_id="10de",
+                device_id="",
+                model=model,
+                subsystem="",
+                driver_in_use="nvidia",
+                kernel_modules="nvlddmkm",
+                vram_mb=vram_mb,
+                driver_version=driver_ver,
+                temperature_c=temp,
+                power_limit_w=power,
+                uuid=uuid,
+                compute_capability=compute_cap,
+            )
+            gpus.append(gpu)
+            gpu_index += 1
+
+    # ── All GPUs via PowerShell/WMI (fallback + non-NVIDIA) ──
+    ps_cmd = (
+        'Get-CimInstance Win32_VideoController | '
+        'Select-Object Name, AdapterRAM, DriverVersion, VideoProcessor | '
+        'ConvertTo-Json'
+    )
+    wmi_out = _run(["powershell", "-NoProfile", "-Command", ps_cmd])
+    if wmi_out:
+        try:
+            wmi_data = json.loads(wmi_out)
+            if isinstance(wmi_data, dict):
+                wmi_data = [wmi_data]
+            for entry in wmi_data:
+                name = entry.get("Name", "Unknown GPU")
+                # Skip if already detected by nvidia-smi
+                if any(g.model == name for g in gpus):
+                    continue
+                adapter_ram = entry.get("AdapterRAM", 0)
+                vram_mb = int(adapter_ram // (1024 * 1024)) if adapter_ram else None
+                driver_ver = entry.get("DriverVersion", "")
+                # Determine vendor from name
+                name_lower = name.lower()
+                if "nvidia" in name_lower or "geforce" in name_lower or "rtx" in name_lower or "gtx" in name_lower:
+                    vendor = "NVIDIA"
+                    vendor_id = "10de"
+                elif "amd" in name_lower or "radeon" in name_lower or "rx " in name_lower:
+                    vendor = "AMD"
+                    vendor_id = "1002"
+                elif "intel" in name_lower or "arc" in name_lower or "iris" in name_lower:
+                    vendor = "Intel"
+                    vendor_id = "8086"
+                else:
+                    vendor = "Unknown"
+                    vendor_id = ""
+
+                gpu = GPUInfo(
+                    index=gpu_index,
+                    pci_slot=f"wmi-{gpu_index}",
+                    vendor=vendor,
+                    vendor_id=vendor_id,
+                    device_id="",
+                    model=name,
+                    subsystem="",
+                    driver_in_use=driver_ver,
+                    kernel_modules="",
+                    vram_mb=vram_mb,
+                    driver_version=driver_ver,
+                )
+                gpus.append(gpu)
+                gpu_index += 1
+        except (json.JSONDecodeError, TypeError):
+            pass
+
+    return gpus
+
+
 def detect_gpus() -> list[GPUInfo]:
     """Detect all GPUs in the system.
 
     On macOS: uses system_profiler for Apple Silicon / Metal GPUs.
-    On Linux: uses lspci for NVIDIA / AMD / Intel GPUs.
+    On Windows: uses nvidia-smi + WMI/PowerShell.
+    On Linux/WSL: uses lspci + nvidia-smi for NVIDIA / AMD / Intel GPUs.
     """
     gpus: list[GPUInfo] = []
 
@@ -405,7 +517,16 @@ def detect_gpus() -> list[GPUInfo]:
                 gpu.temperature_c = temp
         return gpus
 
-    # ── Linux: Use lspci to find all VGA / 3D controllers ──
+    if IS_WINDOWS:
+        gpus = _detect_windows_gpus()
+        # Sort and re-index
+        vendor_order = {"NVIDIA": 0, "AMD": 1, "Intel": 2, "Unknown": 3}
+        gpus.sort(key=lambda g: (vendor_order.get(g.vendor, 3), -(g.vram_mb or 0)))
+        for i, gpu in enumerate(gpus):
+            gpu.index = i
+        return gpus
+
+    # ── Linux / WSL: Use lspci to find all VGA / 3D controllers ──
     out = _run(["lspci", "-nn", "-D"])
     if not out:
         return gpus
