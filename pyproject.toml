@@ -12,7 +12,7 @@ requires-python = ">=3.9"
 authors = [
     {name = "MultiGPU Team"},
 ]
-keywords = ["gpu", "driver", "vllm", "multi-gpu", "cuda", "inference"]
+keywords = ["gpu", "driver", "vllm", "multi-gpu", "cuda", "mlx", "metal", "apple-silicon", "inference"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
@@ -20,6 +20,7 @@ classifiers = [
     "Intended Audience :: System Administrators",
     "License :: OSI Approved :: MIT License",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS :: MacOS X",
     "Programming Language :: Python :: 3",
     "Topic :: System :: Hardware",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
@@ -33,6 +34,7 @@ dependencies = [
 multigpu = "multigpu.cli:main"
 
 [project.optional-dependencies]
+mlx = ["mlx>=0.4", "mlx-lm>=0.4"]
 dev = ["pytest", "ruff"]
 
 [tool.setuptools.packages.find]

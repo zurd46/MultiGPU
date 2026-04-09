@@ -581,6 +581,18 @@ def drivers_install(package: str | None, auto: bool, gpu: int | None) -> None:
 
     print_banner(small=True)
 
+    # macOS: install MLX stack instead of GPU drivers
+    if IS_MACOS and auto:
+        from .drivers import install_mlx_stack
+        console.print("  [cyan]Auto-installing MLX stack for Apple Silicon...[/cyan]")
+        with console.status("[cyan]Installing MLX + MLX-LM...[/cyan]"):
+            ok, msg = install_mlx_stack(auto_yes=True)
+        if ok:
+            print_success(msg)
+        else:
+            print_error(msg)
+        return
+
     if auto:
         console.print("  [cyan]Auto-installing recommended NVIDIA driver...[/cyan]")
         if confirm("This will install the recommended NVIDIA driver. Continue?"):
@@ -1328,32 +1340,6 @@ def mlx_script(model: str, port: int, output: str) -> None:
 
     print_success(f"MLX-LM launch script written to: {output}")
     console.print(f"  [dim]Run with: [bold]./{output}[/bold][/dim]")
-
-
-# ──────────────────────────────────────────────
-# Update drivers install for Apple
-# ──────────────────────────────────────────────
-# Patch: make `drivers install --auto` work on macOS
-_original_drivers_install_callback = drivers_install.callback
-
-
-@drivers_install.callback
-def _patched_drivers_install(package, auto, gpu):
-    if IS_MACOS and auto:
-        from .drivers import install_mlx_stack
-        from .ui import print_banner, print_success, print_error
-
-        print_banner(small=True)
-        console.print("  [cyan]Auto-installing MLX stack for Apple Silicon...[/cyan]")
-        with console.status("[cyan]Installing MLX + MLX-LM...[/cyan]"):
-            ok, msg = install_mlx_stack(auto_yes=True)
-        if ok:
-            print_success(msg)
-        else:
-            print_error(msg)
-        return
-
-    return _original_drivers_install_callback(package, auto, gpu)
 
 
 if __name__ == "__main__":
