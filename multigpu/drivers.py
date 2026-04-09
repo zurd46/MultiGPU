@@ -1,20 +1,24 @@
-"""Driver installation module - handles NVIDIA, AMD, and Intel GPU drivers.
+"""Driver installation module - handles NVIDIA, AMD, Intel, and Apple GPU drivers.
 
 Key design principle for mixed GPUs:
 NVIDIA uses ONE unified kernel driver for ALL GPUs. But different GPU architectures
 require a MINIMUM driver version. When you have e.g. an RTX 3090 (Ampere) and an
 RTX 5060 Ti (Blackwell), the driver MUST be new enough to support the newest
 architecture. This module computes the correct driver version for ALL installed GPUs.
+
+For Apple Silicon: drivers are built into macOS (Metal). This module checks for
+MLX framework availability and manages MLX-related packages.
 """
 
 from __future__ import annotations
 
+import platform
 import re
 import subprocess
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .gpu_detect import GPUInfo, _run
+from .gpu_detect import GPUInfo, _run, IS_MACOS
 
 
 # ──────────────────────────────────────────────────────────
@@ -426,8 +430,91 @@ def list_available_intel_drivers() -> list[DriverOption]:
     return drivers
 
 
+def list_available_apple_drivers() -> list[DriverOption]:
+    """List Apple GPU 'drivers' — Metal is built-in, MLX is pip-installable."""
+    drivers: list[DriverOption] = []
+
+    # Metal is always available on macOS with Apple Silicon
+    macos_ver = platform.mac_ver()[0] if IS_MACOS else ""
+    drivers.append(DriverOption(
+        package="Metal (built-in)",
+        version=macos_ver or "built-in",
+        vendor="Apple",
+        is_recommended=True,
+        is_installed=True,
+        source="system",
+    ))
+
+    # Check for MLX framework
+    mlx_version = _get_python_package_version("mlx")
+    drivers.append(DriverOption(
+        package="mlx",
+        version=mlx_version or "not installed",
+        vendor="Apple",
+        is_recommended=True,
+        is_installed=bool(mlx_version),
+        source="pip",
+    ))
+
+    # Check for MLX-LM (model serving)
+    mlx_lm_version = _get_python_package_version("mlx-lm")
+    drivers.append(DriverOption(
+        package="mlx-lm",
+        version=mlx_lm_version or "not installed",
+        vendor="Apple",
+        is_recommended=True,
+        is_installed=bool(mlx_lm_version),
+        source="pip",
+    ))
+
+    # Check for mlx-vlm (vision-language models)
+    mlx_vlm_version = _get_python_package_version("mlx-vlm")
+    drivers.append(DriverOption(
+        package="mlx-vlm",
+        version=mlx_vlm_version or "not installed",
+        vendor="Apple",
+        is_recommended=False,
+        is_installed=bool(mlx_vlm_version),
+        source="pip",
+    ))
+
+    return drivers
+
+
+def _get_python_package_version(package: str) -> str:
+    """Get the installed version of a Python package."""
+    out = _run(["python3", "-m", "pip", "show", package])
+    if out:
+        for line in out.splitlines():
+            if line.startswith("Version:"):
+                return line.split(":", 1)[1].strip()
+    return ""
+
+
+def install_mlx_stack(auto_yes: bool = False) -> tuple[bool, str]:
+    """Install the MLX framework and MLX-LM for Apple Silicon inference."""
+    packages = ["mlx", "mlx-lm"]
+    cmd = ["python3", "-m", "pip", "install", "--upgrade"] + packages
+    try:
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        if result.returncode == 0:
+            return True, f"Successfully installed {', '.join(packages)}"
+        return False, f"Installation failed:\n{result.stderr}"
+    except subprocess.TimeoutExpired:
+        return False, "Installation timed out after 5 minutes"
+    except FileNotFoundError:
+        return False, "python3 not found"
+
+
 def list_drivers_for_gpu(gpu: GPUInfo) -> list[DriverOption]:
     """List available drivers for a specific GPU."""
+    if gpu.vendor == "Apple":
+        return list_available_apple_drivers()
     if gpu.vendor == "NVIDIA":
         return list_available_nvidia_drivers()
     elif gpu.vendor == "AMD":

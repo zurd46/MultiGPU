@@ -1,17 +1,21 @@
-"""MultiGPU CLI - GPU Driver Manager & vLLM Optimizer for Ubuntu.
+"""MultiGPU CLI - GPU Driver Manager & Inference Optimizer.
+
+Supports: NVIDIA/AMD/Intel (Linux) and Apple Silicon (macOS) with MLX.
 
 Usage:
     multigpu detect          Detect and display all GPUs
-    multigpu drivers         List & install GPU drivers
-    multigpu vllm            Configure & optimize vLLM
-    multigpu api             Manage vLLM API endpoints
-    multigpu docker          Run vLLM in Docker with GPUs
+    multigpu drivers         List & install GPU drivers / MLX framework
+    multigpu vllm            Configure & optimize vLLM (Linux) or MLX-LM (macOS)
+    multigpu mlx             Run MLX-LM server on Apple Silicon
+    multigpu api             Manage API endpoints
+    multigpu docker          Run vLLM in Docker with GPUs (Linux)
     multigpu optimize        Apply system optimizations
     multigpu status          Show full system status
 """
 
 from __future__ import annotations
 
+import platform
 import sys
 
 import click
@@ -20,6 +24,7 @@ from rich.panel import Panel
 from rich import box
 
 from . import __version__
+from .gpu_detect import IS_MACOS
 
 console = Console()
 
@@ -48,7 +53,7 @@ def _run_startup_dashboard() -> None:
     readiness["driver_ok"] = drivers_ok
     readiness["multi_gpu"] = len(gpus) > 1
 
-    compute_gpus = [g for g in gpus if g.vendor in ("NVIDIA", "AMD")]
+    compute_gpus = [g for g in gpus if g.vendor in ("NVIDIA", "AMD", "Apple")]
     readiness["vllm_ready"] = drivers_ok and len(compute_gpus) > 0
 
     if not drivers_ok and gpus:
@@ -59,7 +64,24 @@ def _run_startup_dashboard() -> None:
             )
 
     if not compute_gpus and gpus:
-        readiness["issues"].append("No NVIDIA or AMD compute GPUs found for vLLM")
+        readiness["issues"].append("No NVIDIA, AMD, or Apple compute GPUs found for inference")
+
+    # Apple Silicon: check MLX availability
+    apple_gpus = [g for g in gpus if g.vendor == "Apple"]
+    if apple_gpus:
+        try:
+            import importlib
+            if importlib.util.find_spec("mlx") is None:
+                readiness["issues"].append(
+                    "MLX not installed — run: pip install mlx mlx-lm"
+                )
+                readiness["vllm_ready"] = False
+            elif importlib.util.find_spec("mlx_lm") is None:
+                readiness["issues"].append(
+                    "MLX-LM not installed — run: pip install mlx-lm"
+                )
+        except (ImportError, ModuleNotFoundError):
+            readiness["issues"].append("MLX not installed — run: pip install mlx mlx-lm")
 
     # Mixed NVIDIA GPU analysis
     nvidia_gpus = [g for g in gpus if g.vendor == "NVIDIA"]
@@ -151,8 +173,40 @@ def auto(yes: bool) -> None:
 
     nvidia_gpus = [g for g in gpus if g.vendor == "NVIDIA"]
     amd_gpus = [g for g in gpus if g.vendor == "AMD"]
+    apple_gpus = [g for g in gpus if g.vendor == "Apple"]
 
     drivers_changed = False
+
+    # ── Apple Silicon: install MLX stack ──
+    if apple_gpus:
+        gpu = apple_gpus[0]
+        print_info(f"Apple Silicon detected: {gpu.chip_name or 'Apple GPU'}")
+        print_info(f"Unified Memory: {gpu.vram_mb // 1024 if gpu.vram_mb else '?'} GB")
+        print_success("Metal driver: built-in (always active)")
+
+        from .drivers import install_mlx_stack, _get_python_package_version
+        mlx_ver = _get_python_package_version("mlx")
+        mlx_lm_ver = _get_python_package_version("mlx-lm")
+
+        if mlx_ver and mlx_lm_ver:
+            print_success(f"MLX {mlx_ver} and MLX-LM {mlx_lm_ver} already installed")
+            if yes or confirm("Upgrade MLX stack to latest?"):
+                with console.status("[cyan]Upgrading MLX stack...[/cyan]"):
+                    ok, msg = install_mlx_stack(auto_yes=True)
+                if ok:
+                    print_success(msg)
+                else:
+                    print_warning(msg)
+        else:
+            print_warning("MLX framework not fully installed")
+            if yes or confirm("Install MLX + MLX-LM for Apple Silicon inference?"):
+                with console.status("[cyan]Installing MLX stack...[/cyan]"):
+                    ok, msg = install_mlx_stack(auto_yes=True)
+                if ok:
+                    print_success(msg)
+                    drivers_changed = True
+                else:
+                    print_error(msg)
 
     if nvidia_gpus:
         # Analyze mixed-GPU compatibility first
@@ -289,59 +343,74 @@ def auto(yes: bool) -> None:
 
     console.print()
 
-    # ── Step 4: Docker + vLLM Setup ──
-    console.print("[bold cyan]━━━ Step 4/5: Docker Setup ━━━[/bold cyan]\n")
+    # ── Step 4: Docker + vLLM Setup (Linux) / MLX Verify (macOS) ──
+    console.print("[bold cyan]━━━ Step 4/5: Inference Backend Setup ━━━[/bold cyan]\n")
 
-    from .docker_manager import (
-        is_docker_installed,
-        is_nvidia_docker_installed,
-        install_nvidia_container_toolkit,
-        pull_vllm_image,
-    )
+    if apple_gpus:
+        # macOS: Docker GPU passthrough not available — use native MLX
+        print_info("Apple Silicon: using native MLX-LM (no Docker needed for GPU inference)")
+        print_info("MLX-LM provides an OpenAI-compatible API at /v1/chat/completions")
 
-    if not is_docker_installed():
-        print_warning("Docker is not installed")
-        if yes or confirm("Install Docker?"):
-            import subprocess as sp
-            try:
-                sp.run(["sudo", "apt-get", "install", "-y", "docker.io"], check=True, timeout=300,
-                       capture_output=True, text=True)
-                sp.run(["sudo", "systemctl", "enable", "--now", "docker"], check=False, timeout=30,
-                       capture_output=True, text=True)
-                print_success("Docker installed and started")
-            except sp.SubprocessError as e:
-                print_error(f"Docker installation failed: {e}")
-        else:
-            print_info("Skipped Docker installation")
+        # Verify MLX is importable
+        try:
+            import importlib
+            if importlib.util.find_spec("mlx_lm"):
+                print_success("MLX-LM is ready for serving models")
+            else:
+                print_warning("MLX-LM not found — run: pip install mlx-lm")
+        except (ImportError, ModuleNotFoundError):
+            print_warning("MLX-LM not found — run: pip install mlx-lm")
     else:
-        print_success("Docker is installed")
+        from .docker_manager import (
+            is_docker_installed,
+            is_nvidia_docker_installed,
+            install_nvidia_container_toolkit,
+            pull_vllm_image,
+        )
 
-    # NVIDIA Container Toolkit
-    nvidia_gpus_present = any(g.vendor == "NVIDIA" for g in gpus)
-    if nvidia_gpus_present and is_docker_installed():
-        if not is_nvidia_docker_installed():
-            print_warning("NVIDIA Container Toolkit not detected")
-            if yes or confirm("Install NVIDIA Container Toolkit for Docker GPU support?"):
-                with console.status("[cyan]Installing NVIDIA Container Toolkit...[/cyan]"):
-                    ok, msg = install_nvidia_container_toolkit()
-                if ok:
-                    print_success(msg)
-                else:
-                    print_error(msg)
+        if not is_docker_installed():
+            print_warning("Docker is not installed")
+            if yes or confirm("Install Docker?"):
+                import subprocess as sp
+                try:
+                    sp.run(["sudo", "apt-get", "install", "-y", "docker.io"], check=True, timeout=300,
+                           capture_output=True, text=True)
+                    sp.run(["sudo", "systemctl", "enable", "--now", "docker"], check=False, timeout=30,
+                           capture_output=True, text=True)
+                    print_success("Docker installed and started")
+                except sp.SubprocessError as e:
+                    print_error(f"Docker installation failed: {e}")
+            else:
+                print_info("Skipped Docker installation")
         else:
-            print_success("NVIDIA Container Toolkit is ready")
+            print_success("Docker is installed")
 
-    # Pull vLLM Docker image
-    if is_docker_installed():
-        console.print()
-        print_info("Pulling latest vLLM Docker image...")
-        with console.status("[cyan]Pulling vllm/vllm-openai:latest...[/cyan]"):
-            ok, msg = pull_vllm_image()
-        if ok:
-            print_success(msg)
-        else:
-            print_warning(f"Could not pull image: {msg}")
-            print_info("You can pull manually later: docker pull vllm/vllm-openai:latest")
+        # NVIDIA Container Toolkit
+        nvidia_gpus_present = any(g.vendor == "NVIDIA" for g in gpus)
+        if nvidia_gpus_present and is_docker_installed():
+            if not is_nvidia_docker_installed():
+                print_warning("NVIDIA Container Toolkit not detected")
+                if yes or confirm("Install NVIDIA Container Toolkit for Docker GPU support?"):
+                    with console.status("[cyan]Installing NVIDIA Container Toolkit...[/cyan]"):
+                        ok, msg = install_nvidia_container_toolkit()
+                    if ok:
+                        print_success(msg)
+                    else:
+                        print_error(msg)
+            else:
+                print_success("NVIDIA Container Toolkit is ready")
+
+        # Pull vLLM Docker image
+        if is_docker_installed():
+            console.print()
+            print_info("Pulling latest vLLM Docker image...")
+            with console.status("[cyan]Pulling vllm/vllm-openai:latest...[/cyan]"):
+                ok, msg = pull_vllm_image()
+            if ok:
+                print_success(msg)
+            else:
+                print_warning(f"Could not pull image: {msg}")
+                print_info("You can pull manually later: docker pull vllm/vllm-openai:latest")
 
     console.print()
 
@@ -356,47 +425,76 @@ def auto(yes: bool) -> None:
     config = calculate_optimal_config(gpus)
     print_vllm_config(config)
 
-    # Generate docker-compose.yml automatically
+    # Generate launch files
     console.print()
-    from .docker_manager import DockerConfig, generate_docker_compose
+    import os as _os
 
-    docker_cfg = DockerConfig(
-        model="<YOUR_MODEL>",
-        vllm_args=config.to_cli_args(),
-        extra_env=config.to_env_dict(),
-    )
-    compose_content = generate_docker_compose(docker_cfg)
+    if config.backend == "mlx":
+        # macOS: generate MLX-LM launch script
+        script_path = "launch_mlx.sh"
+        script_content = config.to_script("<YOUR_MODEL>", 8000)
+        try:
+            with open(script_path, "w") as f:
+                f.write(script_content)
+            _os.chmod(script_path, 0o755)
+            print_success(f"MLX-LM launch script saved: ./{script_path}")
+        except OSError:
+            pass
 
-    try:
-        with open("docker-compose.yml", "w") as f:
-            f.write(compose_content)
-        print_success("docker-compose.yml generated")
-    except OSError:
-        pass
+        console.print()
+        console.print(Panel(
+            "[bold green]Setup complete![/bold green]\n\n"
+            "  Your Apple Silicon Mac is configured for MLX inference.\n\n"
+            "  [bold]Start MLX-LM server:[/bold]\n"
+            "  [cyan]multigpu mlx run <model>[/cyan]   (e.g. mlx-community/Llama-3.1-8B-Instruct-4bit)\n\n"
+            "  [bold]Or use the script:[/bold]\n"
+            "  1. Edit [cyan]launch_mlx.sh[/cyan] → set your model name\n"
+            "  2. Run [cyan]./launch_mlx.sh[/cyan]\n"
+            "  3. API at: [cyan]http://localhost:8000/v1[/cyan]\n\n"
+            "  [dim]Use mlx-community models on HuggingFace for best MLX performance[/dim]",
+            title="[bold cyan]◆ All Done[/bold cyan]",
+            border_style="green",
+            padding=(1, 2),
+        ))
+    else:
+        from .docker_manager import DockerConfig, generate_docker_compose
 
-    # Also generate shell script as fallback
-    script_path = "launch_vllm.sh"
-    script_content = config.to_script("<YOUR_MODEL>", 8000)
-    try:
-        import os
-        with open(script_path, "w") as f:
-            f.write(script_content)
-        os.chmod(script_path, 0o755)
-        print_success(f"Fallback launch script saved: ./{script_path}")
-    except OSError:
-        pass
+        docker_cfg = DockerConfig(
+            model="<YOUR_MODEL>",
+            vllm_args=config.to_cli_args(),
+            extra_env=config.to_env_dict(),
+        )
+        compose_content = generate_docker_compose(docker_cfg)
 
-    console.print()
-    console.print(Panel(
-        "[bold green]Setup complete![/bold green]\n\n"
-        "  Your system is fully configured for multi-GPU vLLM inference via Docker.\n\n"
-        "  [bold]Start vLLM (Docker — recommended):[/bold]\n"
-        "  1. Edit [cyan]docker-compose.yml[/cyan] → set your model name\n"
-        "  2. Run [cyan]docker compose up -d[/cyan]\n"
-        "  3. API at: [cyan]http://localhost:8000/v1[/cyan]\n\n"
-        "  [bold]Or one-liner:[/bold]\n"
-        "  [cyan]multigpu docker run <model>[/cyan]   (auto-configures everything)\n\n"
-        "  [dim]Fallback (no Docker): ./launch_vllm.sh[/dim]",
+        try:
+            with open("docker-compose.yml", "w") as f:
+                f.write(compose_content)
+            print_success("docker-compose.yml generated")
+        except OSError:
+            pass
+
+        # Also generate shell script as fallback
+        script_path = "launch_vllm.sh"
+        script_content = config.to_script("<YOUR_MODEL>", 8000)
+        try:
+            with open(script_path, "w") as f:
+                f.write(script_content)
+            _os.chmod(script_path, 0o755)
+            print_success(f"Fallback launch script saved: ./{script_path}")
+        except OSError:
+            pass
+
+        console.print()
+        console.print(Panel(
+            "[bold green]Setup complete![/bold green]\n\n"
+            "  Your system is fully configured for multi-GPU vLLM inference via Docker.\n\n"
+            "  [bold]Start vLLM (Docker — recommended):[/bold]\n"
+            "  1. Edit [cyan]docker-compose.yml[/cyan] → set your model name\n"
+            "  2. Run [cyan]docker compose up -d[/cyan]\n"
+            "  3. API at: [cyan]http://localhost:8000/v1[/cyan]\n\n"
+            "  [bold]Or one-liner:[/bold]\n"
+            "  [cyan]multigpu docker run <model>[/cyan]   (auto-configures everything)\n\n"
+            "  [dim]Fallback (no Docker): ./launch_vllm.sh[/dim]",
         title="[bold cyan]◆ All Done[/bold cyan]",
         border_style="green",
         padding=(1, 2),
@@ -585,7 +683,7 @@ def vllm_config() -> None:
     total_vram = sum(g.vram_mb for g in gpus if g.vram_mb)
     if total_vram:
         console.print()
-        models = get_model_size_recommendation(total_vram)
+        models = get_model_size_recommendation(total_vram, backend=config.backend)
         print_model_suggestions(models)
 
 
@@ -1107,6 +1205,155 @@ def status() -> None:
     docker_st = get_container_status()
     print_docker_status(docker_st, "multigpu-vllm")
     console.print()
+
+
+# ──────────────────────────────────────────────
+# MLX Command Group (Apple Silicon)
+# ──────────────────────────────────────────────
+@main.group(invoke_without_command=True)
+@click.pass_context
+def mlx(ctx: click.Context) -> None:
+    """Run MLX-LM inference on Apple Silicon (macOS only)."""
+    if ctx.invoked_subcommand is None:
+        ctx.invoke(mlx_status)
+
+
+@mlx.command("run")
+@click.argument("model")
+@click.option("--port", default=8000, help="API port")
+def mlx_run(model: str, port: int) -> None:
+    """Start MLX-LM server with a model (OpenAI-compatible API)."""
+    from .docker_manager import start_mlx_server
+    from .ui import print_banner, print_success, print_error
+
+    print_banner(small=True)
+
+    if not IS_MACOS:
+        print_error("MLX is only available on macOS with Apple Silicon")
+        return
+
+    console.print(f"  [cyan]Starting MLX-LM server with model: {model}[/cyan]")
+    with console.status("[cyan]Loading model...[/cyan]"):
+        ok, msg = start_mlx_server(model, port)
+    if ok:
+        print_success(msg)
+    else:
+        print_error(msg)
+
+
+@mlx.command("stop")
+def mlx_stop() -> None:
+    """Stop the running MLX-LM server."""
+    from .docker_manager import stop_mlx_server
+    from .ui import print_banner, print_success
+
+    print_banner(small=True)
+    ok, msg = stop_mlx_server()
+    print_success(msg)
+
+
+@mlx.command("status")
+def mlx_status() -> None:
+    """Show MLX-LM server status."""
+    from .docker_manager import get_mlx_server_status
+    from .ui import print_banner
+
+    print_banner(small=True)
+
+    status = get_mlx_server_status()
+    if status and status.get("running"):
+        console.print(Panel(
+            f"[green]● Running[/green]\n"
+            f"  Backend: [bold magenta]MLX-LM[/bold magenta]\n"
+            f"  PIDs: {', '.join(status.get('pids', []))}\n"
+            f"  API: [cyan]http://localhost:8000/v1[/cyan]",
+            title="[bold]MLX-LM Server Status[/bold]",
+            border_style="green",
+        ))
+    else:
+        console.print(Panel(
+            "[dim]● Not running[/dim]\n\n"
+            "  Start with: [cyan]multigpu mlx run <model>[/cyan]\n"
+            "  Example:    [cyan]multigpu mlx run mlx-community/Llama-3.1-8B-Instruct-4bit[/cyan]",
+            title="[bold]MLX-LM Server Status[/bold]",
+            border_style="dim",
+        ))
+
+
+@mlx.command("launch")
+@click.argument("model")
+@click.option("--port", default=8000, help="API port")
+def mlx_launch(model: str, port: int) -> None:
+    """Generate an MLX-LM launch command for your Mac."""
+    from .gpu_detect import detect_gpus
+    from .vllm_config import calculate_optimal_config
+    from .ui import print_banner
+
+    print_banner(small=True)
+
+    with console.status("[cyan]Calculating optimal config...[/cyan]"):
+        gpus = detect_gpus()
+        config = calculate_optimal_config(gpus)
+
+    cmd = config.to_launch_command(model, port)
+    console.print(Panel(
+        f"[green]{cmd}[/green]",
+        title="[bold]MLX-LM Launch Command[/bold]",
+        border_style="green",
+        padding=(1, 2),
+    ))
+
+
+@mlx.command("script")
+@click.argument("model")
+@click.option("--port", default=8000, help="API port")
+@click.option("--output", "-o", default="launch_mlx.sh", help="Output script path")
+def mlx_script(model: str, port: int, output: str) -> None:
+    """Generate an MLX-LM launch script."""
+    from .gpu_detect import detect_gpus
+    from .vllm_config import calculate_optimal_config
+    from .ui import print_banner, print_success
+    import os
+
+    print_banner(small=True)
+
+    with console.status("[cyan]Generating MLX launch script...[/cyan]"):
+        gpus = detect_gpus()
+        config = calculate_optimal_config(gpus)
+        script = config.to_script(model, port)
+
+    with open(output, "w") as f:
+        f.write(script)
+    os.chmod(output, 0o755)
+
+    print_success(f"MLX-LM launch script written to: {output}")
+    console.print(f"  [dim]Run with: [bold]./{output}[/bold][/dim]")
+
+
+# ──────────────────────────────────────────────
+# Update drivers install for Apple
+# ──────────────────────────────────────────────
+# Patch: make `drivers install --auto` work on macOS
+_original_drivers_install_callback = drivers_install.callback
+
+
+@drivers_install.callback
+def _patched_drivers_install(package, auto, gpu):
+    if IS_MACOS and auto:
+        from .drivers import install_mlx_stack
+        from .ui import print_banner, print_success, print_error
+
+        print_banner(small=True)
+        console.print("  [cyan]Auto-installing MLX stack for Apple Silicon...[/cyan]")
+        with console.status("[cyan]Installing MLX + MLX-LM...[/cyan]"):
+            ok, msg = install_mlx_stack(auto_yes=True)
+        if ok:
+            print_success(msg)
+        else:
+            print_error(msg)
+        return
+
+    return _original_drivers_install_callback(package, auto, gpu)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,8 @@
-"""Docker management for vLLM with multi-GPU support."""
+"""Docker management for vLLM / MLX with multi-GPU support.
+
+On Linux: Docker with NVIDIA Container Toolkit or ROCm for GPU passthrough.
+On macOS: Docker has no GPU passthrough. For Apple Silicon, use native MLX-LM instead.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from .gpu_detect import GPUInfo, _run
+from .gpu_detect import GPUInfo, _run, IS_MACOS
 
 
 VLLM_DOCKER_IMAGE = "vllm/vllm-openai:latest"
@@ -30,7 +34,7 @@ class DockerConfig:
     extra_env: dict[str, str] = field(default_factory=dict)
     vllm_args: list[str] = field(default_factory=list)
     restart_policy: str = "unless-stopped"
-    runtime: str = "nvidia"  # "nvidia" for NVIDIA, "rocm" for AMD
+    runtime: str = "nvidia"  # "nvidia" for NVIDIA, "rocm" for AMD, "metal" for Apple
 
 
 def is_docker_installed() -> bool:
@@ -178,6 +182,107 @@ def pull_vllm_image(image: str = VLLM_DOCKER_IMAGE) -> tuple[bool, str]:
         return False, f"Failed to pull image:\n{result.stderr}"
     except (subprocess.SubprocessError, FileNotFoundError) as e:
         return False, str(e)
+
+
+def can_use_gpu_docker() -> bool:
+    """Check if Docker GPU passthrough is available (not on macOS)."""
+    if IS_MACOS:
+        return False
+    return is_docker_installed() and (is_nvidia_docker_installed() or
+                                       _run(["docker", "info"]).find("runc") >= 0)
+
+
+def generate_mlx_launchd_plist(model: str, port: int = 8000) -> str:
+    """Generate a macOS launchd plist for running MLX-LM as a service."""
+    label = "com.multigpu.mlx-server"
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>{label}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/env</string>
+        <string>mlx_lm.server</string>
+        <string>--model</string>
+        <string>{model}</string>
+        <string>--port</string>
+        <string>{port}</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/tmp/mlx-server.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/mlx-server.err</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>MLX_USE_METAL</key>
+        <string>1</string>
+    </dict>
+</dict>
+</plist>
+"""
+
+
+def start_mlx_server(model: str, port: int = 8000) -> tuple[bool, str]:
+    """Start MLX-LM server natively on macOS (no Docker needed)."""
+    # Check mlx_lm is installed
+    check = _run(["python3", "-c", "import mlx_lm"])
+    if check is None or "Error" in (check or ""):
+        # Try to install
+        result = subprocess.run(
+            ["python3", "-m", "pip", "install", "mlx-lm"],
+            capture_output=True, text=True, timeout=300,
+        )
+        if result.returncode != 0:
+            return False, "MLX-LM not installed and auto-install failed. Run: pip install mlx-lm"
+
+    # Start the server in background
+    try:
+        process = subprocess.Popen(
+            ["python3", "-m", "mlx_lm.server",
+             "--model", model,
+             "--port", str(port)],
+            stdout=open("/tmp/mlx-server.log", "w"),
+            stderr=open("/tmp/mlx-server.err", "w"),
+            env={**dict(__import__("os").environ), "MLX_USE_METAL": "1"},
+        )
+        return True, (
+            f"MLX-LM server started (PID: {process.pid})\n"
+            f"  Model: {model}\n"
+            f"  API: http://localhost:{port}/v1\n"
+            f"  Logs: /tmp/mlx-server.log"
+        )
+    except Exception as e:
+        return False, f"Failed to start MLX-LM server: {e}"
+
+
+def stop_mlx_server() -> tuple[bool, str]:
+    """Stop the running MLX-LM server."""
+    _run(["pkill", "-f", "mlx_lm.server"])
+    return True, "MLX-LM server stopped"
+
+
+def get_mlx_server_status() -> Optional[dict]:
+    """Check if MLX-LM server is running."""
+    out = _run(["pgrep", "-f", "mlx_lm.server"])
+    if out:
+        pids = out.strip().splitlines()
+        # Try health check
+        health = _run(["curl", "-s", f"http://localhost:8000/v1/models"])
+        return {
+            "running": True,
+            "status": "running",
+            "pids": pids,
+            "backend": "mlx",
+            "health": health or "",
+        }
+    return None
 
 
 def generate_docker_compose(config: DockerConfig, api_key: str = "") -> str:

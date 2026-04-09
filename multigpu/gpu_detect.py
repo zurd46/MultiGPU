@@ -1,13 +1,21 @@
-"""GPU detection module - detects all GPUs regardless of manufacturer."""
+"""GPU detection module - detects all GPUs regardless of manufacturer.
+
+Supports: NVIDIA (Linux), AMD (Linux), Intel (Linux), Apple Silicon (macOS).
+"""
 
 from __future__ import annotations
 
+import json
 import os
+import platform
 import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
+
+
+IS_MACOS = platform.system() == "Darwin"
 
 
 @dataclass
@@ -16,7 +24,7 @@ class GPUInfo:
 
     index: int
     pci_slot: str
-    vendor: str  # "NVIDIA", "AMD", "Intel", "Unknown"
+    vendor: str  # "NVIDIA", "AMD", "Intel", "Apple", "Unknown"
     vendor_id: str
     device_id: str
     model: str
@@ -34,6 +42,12 @@ class GPUInfo:
     uuid: str = ""
     # Multi-GPU topology
     peer_gpus: list[int] = field(default_factory=list)
+    # Apple Silicon specific
+    metal_family: str = ""          # e.g. "Metal 3", "Metal GPUFamily Apple 9"
+    neural_engine_cores: int = 0    # ANE core count
+    gpu_core_count: int = 0         # Apple GPU core count
+    unified_memory: bool = False    # True for Apple unified memory architecture
+    chip_name: str = ""             # e.g. "M1", "M2 Pro", "M3 Max", "M4 Ultra"
 
     @property
     def vendor_color(self) -> str:
@@ -41,6 +55,7 @@ class GPUInfo:
             "NVIDIA": "green",
             "AMD": "red",
             "Intel": "blue",
+            "Apple": "bright_white",
         }.get(self.vendor, "white")
 
     @property
@@ -52,6 +67,7 @@ VENDOR_MAP = {
     "10de": "NVIDIA",
     "1002": "AMD",
     "8086": "Intel",
+    "106b": "Apple",
 }
 
 
@@ -193,11 +209,203 @@ def _get_numa_node(pci_slot: str) -> Optional[int]:
     return None
 
 
-def detect_gpus() -> list[GPUInfo]:
-    """Detect all GPUs in the system using lspci and enrich with vendor tools."""
+def _detect_apple_silicon() -> list[GPUInfo]:
+    """Detect Apple Silicon GPU on macOS using system_profiler and sysctl."""
     gpus: list[GPUInfo] = []
 
-    # Use lspci to find all VGA / 3D controllers
+    # Get GPU info via system_profiler
+    out = _run(["system_profiler", "SPDisplaysDataType", "-json"])
+    if not out:
+        return gpus
+
+    try:
+        data = json.loads(out)
+    except json.JSONDecodeError:
+        return gpus
+
+    displays = data.get("SPDisplaysDataType", [])
+
+    # Get chip name from sysctl
+    chip_name = _run(["sysctl", "-n", "machdep.cpu.brand_string"])  # e.g. "Apple M3 Max"
+    if chip_name:
+        chip_name = chip_name.replace("Apple ", "")
+    else:
+        chip_name = ""
+
+    # Get total unified memory
+    mem_out = _run(["sysctl", "-n", "hw.memsize"])
+    total_mem_mb = 0
+    if mem_out:
+        try:
+            total_mem_mb = int(mem_out) // (1024 * 1024)
+        except ValueError:
+            pass
+
+    # Get ANE (Neural Engine) core count from IORegistry
+    ane_cores = 0
+    ane_out = _run(["ioreg", "-l", "-d", "2", "-c", "ANEDevice"])
+    if ane_out:
+        # Try to find neural engine cores from chip name
+        ane_cores = _estimate_ane_cores(chip_name)
+
+    for idx, display in enumerate(displays):
+        model = display.get("sppci_model", "Apple GPU")
+        vendor = display.get("spdisplays_vendor", "Apple")
+        vendor_name = "Apple" if "apple" in vendor.lower() or "sppci_vendor_apple" in vendor.lower() else vendor
+        device_id = display.get("spdisplays_device-id", "")
+        vram_str = display.get("spdisplays_vram", "")
+        metal_support = display.get("sppci_metal", "")
+
+        # Parse VRAM – on Apple Silicon it's unified memory
+        vram_mb = 0
+        if "shared" in vram_str.lower() or vendor_name == "Apple":
+            # Apple Silicon uses unified memory – GPU can access all of it
+            # Estimate GPU-available memory as ~75% of total (OS + apps use the rest)
+            vram_mb = total_mem_mb
+        elif vram_str:
+            match = re.search(r"(\d+)\s*(MB|GB)", vram_str, re.IGNORECASE)
+            if match:
+                val = int(match.group(1))
+                if match.group(2).upper() == "GB":
+                    val *= 1024
+                vram_mb = val
+
+        # GPU core count from model name or chip name
+        gpu_cores = _estimate_gpu_cores(chip_name)
+
+        # macOS Metal version as driver version
+        metal_ver = metal_support or _get_metal_version()
+
+        gpu = GPUInfo(
+            index=idx,
+            pci_slot="built-in",
+            vendor="Apple" if vendor_name == "Apple" else vendor_name,
+            vendor_id="106b",
+            device_id=device_id.replace("0x", "") if device_id else "",
+            model=model,
+            subsystem=f"Apple {chip_name}" if chip_name else "Apple Silicon",
+            driver_in_use="Metal",
+            kernel_modules="AppleGPU",
+            vram_mb=vram_mb,
+            driver_version=metal_ver,
+            metal_family=metal_support,
+            neural_engine_cores=ane_cores,
+            gpu_core_count=gpu_cores,
+            unified_memory=True,
+            chip_name=chip_name,
+        )
+
+        gpus.append(gpu)
+
+    return gpus
+
+
+def _get_metal_version() -> str:
+    """Get the Metal version supported by the system."""
+    out = _run(["system_profiler", "SPDisplaysDataType"])
+    if out:
+        for line in out.splitlines():
+            if "Metal" in line and "Family" in line:
+                return line.split(":", 1)[1].strip() if ":" in line else ""
+            if "Metal:" in line:
+                return line.split(":", 1)[1].strip()
+    return "Metal"
+
+
+def _estimate_gpu_cores(chip_name: str) -> int:
+    """Estimate GPU core count from Apple chip name."""
+    chip = chip_name.lower()
+    # M4 family
+    if "m4 ultra" in chip:
+        return 80
+    if "m4 max" in chip:
+        return 40
+    if "m4 pro" in chip:
+        return 20
+    if "m4" in chip:
+        return 10
+    # M3 family
+    if "m3 ultra" in chip:
+        return 76
+    if "m3 max" in chip:
+        return 40
+    if "m3 pro" in chip:
+        return 18
+    if "m3" in chip:
+        return 10
+    # M2 family
+    if "m2 ultra" in chip:
+        return 76
+    if "m2 max" in chip:
+        return 38
+    if "m2 pro" in chip:
+        return 19
+    if "m2" in chip:
+        return 10
+    # M1 family
+    if "m1 ultra" in chip:
+        return 64
+    if "m1 max" in chip:
+        return 32
+    if "m1 pro" in chip:
+        return 16
+    if "m1" in chip:
+        return 8
+    return 0
+
+
+def _estimate_ane_cores(chip_name: str) -> int:
+    """Estimate Neural Engine core count from Apple chip name."""
+    chip = chip_name.lower()
+    if "m4" in chip:
+        if "ultra" in chip:
+            return 32
+        return 16
+    if "m3" in chip:
+        if "ultra" in chip:
+            return 32
+        return 16
+    if "m2" in chip:
+        if "ultra" in chip:
+            return 32
+        return 16
+    if "m1" in chip:
+        if "ultra" in chip:
+            return 32
+        return 16
+    return 0
+
+
+def _get_apple_thermal() -> Optional[int]:
+    """Get approximate GPU temperature on macOS (requires powermetrics or iStats)."""
+    # Try iStats gem first
+    out = _run(["istats", "cpu", "temp", "--value-only"])
+    if out:
+        try:
+            return int(float(out.strip()))
+        except ValueError:
+            pass
+    return None
+
+
+def detect_gpus() -> list[GPUInfo]:
+    """Detect all GPUs in the system.
+
+    On macOS: uses system_profiler for Apple Silicon / Metal GPUs.
+    On Linux: uses lspci for NVIDIA / AMD / Intel GPUs.
+    """
+    gpus: list[GPUInfo] = []
+
+    if IS_MACOS:
+        gpus = _detect_apple_silicon()
+        # Try to get temperature
+        temp = _get_apple_thermal()
+        if temp is not None:
+            for gpu in gpus:
+                gpu.temperature_c = temp
+        return gpus
+
+    # ── Linux: Use lspci to find all VGA / 3D controllers ──
     out = _run(["lspci", "-nn", "-D"])
     if not out:
         return gpus

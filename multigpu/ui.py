@@ -22,7 +22,7 @@ BANNER = r"""[bold cyan]
 [dim]  GPU Driver Manager & vLLM Multi-GPU Optimizer[/dim]
 """
 
-BANNER_SMALL = "[bold cyan]◆ MultiGPU[/bold cyan] [dim]— GPU Driver Manager & vLLM Multi-GPU Optimizer[/dim]"
+BANNER_SMALL = "[bold cyan]◆ MultiGPU[/bold cyan] [dim]— GPU Driver Manager & Inference Optimizer[/dim]"
 
 
 def print_banner(small: bool = False) -> None:
@@ -36,14 +36,23 @@ def print_banner(small: bool = False) -> None:
 
 def print_gpu_table(gpus: list) -> None:
     """Print a rich table of detected GPUs."""
+    import platform
+    is_macos = platform.system() == "Darwin"
+
     if not gpus:
+        if is_macos:
+            hint = "Run [cyan]system_profiler SPDisplaysDataType[/cyan] to check GPU visibility"
+        else:
+            hint = "Make sure lspci is installed: [cyan]sudo apt install pciutils[/cyan]"
         console.print(Panel(
-            "[yellow]No GPUs detected.[/yellow]\n"
-            "Make sure lspci is installed: [cyan]sudo apt install pciutils[/cyan]",
+            f"[yellow]No GPUs detected.[/yellow]\n{hint}",
             title="[bold]GPU Detection[/bold]",
             border_style="yellow",
         ))
         return
+
+    # Check if we have Apple Silicon GPUs
+    has_apple = any(getattr(g, 'vendor', '') == "Apple" for g in gpus)
 
     table = Table(
         title="[bold]Detected GPUs[/bold]",
@@ -58,29 +67,36 @@ def print_gpu_table(gpus: list) -> None:
     table.add_column("#", style="bold", width=3, justify="center")
     table.add_column("Vendor", width=8)
     table.add_column("Model", min_width=25)
-    table.add_column("VRAM", width=10, justify="right")
-    table.add_column("Driver", width=14)
-    table.add_column("PCIe", width=12)
-    table.add_column("Temp", width=6, justify="right")
-    table.add_column("PCI Slot", width=14)
+
+    if has_apple:
+        table.add_column("Memory", width=12, justify="right")
+        table.add_column("GPU Cores", width=10, justify="right")
+        table.add_column("Driver", width=14)
+        table.add_column("Chip", width=12)
+        table.add_column("Metal", width=14)
+    else:
+        table.add_column("VRAM", width=10, justify="right")
+        table.add_column("Driver", width=14)
+        table.add_column("PCIe", width=12)
+        table.add_column("Temp", width=6, justify="right")
+        table.add_column("PCI Slot", width=14)
 
     for gpu in gpus:
         vendor_text = Text(gpu.vendor, style=f"bold {gpu.vendor_color}")
-        vram = f"{gpu.vram_mb:,} MB" if gpu.vram_mb else "N/A"
-        driver = gpu.driver_version or gpu.driver_in_use or "N/A"
-        pcie = f"{gpu.pcie_link_speed} {gpu.pcie_link_width}" if gpu.pcie_link_speed else "N/A"
-        temp = f"{gpu.temperature_c}°C" if gpu.temperature_c is not None else "N/A"
 
-        table.add_row(
-            str(gpu.index),
-            vendor_text,
-            gpu.model,
-            vram,
-            driver,
-            pcie,
-            temp,
-            gpu.pci_slot,
-        )
+        if has_apple and gpu.vendor == "Apple":
+            vram = f"{gpu.vram_mb:,} MB" if gpu.vram_mb else "N/A"
+            cores = str(gpu.gpu_core_count) if gpu.gpu_core_count else "N/A"
+            driver = gpu.driver_version or "Metal"
+            chip = gpu.chip_name or "Apple Silicon"
+            metal = gpu.metal_family or "Metal"
+            table.add_row(str(gpu.index), vendor_text, gpu.model, vram, cores, driver, chip, metal)
+        else:
+            vram = f"{gpu.vram_mb:,} MB" if gpu.vram_mb else "N/A"
+            driver = gpu.driver_version or gpu.driver_in_use or "N/A"
+            pcie = f"{gpu.pcie_link_speed} {gpu.pcie_link_width}" if gpu.pcie_link_speed else "N/A"
+            temp = f"{gpu.temperature_c}°C" if gpu.temperature_c is not None else "N/A"
+            table.add_row(str(gpu.index), vendor_text, gpu.model, vram, driver, pcie, temp, gpu.pci_slot)
 
     console.print(table)
 
@@ -301,11 +317,17 @@ def print_startup_dashboard(gpus: list, driver_map: dict, vllm_cfg, readiness: d
     console.print(Rule("[bold cyan] System Scan [/bold cyan]", style="cyan"))
     console.print()
 
+    import platform
+    is_macos = platform.system() == "Darwin"
+
     if not gpus:
+        if is_macos:
+            hint = "  Run [cyan]system_profiler SPDisplaysDataType[/cyan] to verify GPU visibility"
+        else:
+            hint = ("  Ensure your GPUs are properly seated and visible to the OS.\n"
+                    "  Install pciutils if missing: [cyan]sudo apt install pciutils[/cyan]")
         console.print(Panel(
-            "[bold yellow]No GPUs detected![/bold yellow]\n\n"
-            "  Ensure your GPUs are properly seated and visible to the OS.\n"
-            "  Install pciutils if missing: [cyan]sudo apt install pciutils[/cyan]",
+            f"[bold yellow]No GPUs detected![/bold yellow]\n\n{hint}",
             title="[bold red]⚠ GPU Detection Failed[/bold red]",
             border_style="red",
             padding=(1, 2),
@@ -351,16 +373,38 @@ def print_startup_dashboard(gpus: list, driver_map: dict, vllm_cfg, readiness: d
             except ImportError:
                 pass
 
-        card_content = (
-            f"  [bold]VRAM:[/bold]     {vram_str}\n"
-            f"  [bold]Driver:[/bold]   {driver_status}\n"
-            f"{arch_str}"
-            f"  [bold]PCIe:[/bold]     {pcie_str}    [bold]Temp:[/bold] {temp_str}\n"
-            f"  [bold]PCI Slot:[/bold] {gpu.pci_slot}"
-        )
-        if cc_str:
-            card_content += f"    [bold]Compute:[/bold] {cc_str}"
-        card_content += f"\n  [bold]Drivers:[/bold]  {avail_str}"
+        # Apple Silicon specific card content
+        if gpu.vendor == "Apple":
+            chip_str = gpu.chip_name or "Apple Silicon"
+            cores_str = f"{gpu.gpu_core_count}-core GPU" if gpu.gpu_core_count else "N/A"
+            ane_str = f"{gpu.neural_engine_cores}-core Neural Engine" if gpu.neural_engine_cores else ""
+            metal_str = gpu.metal_family or "Metal"
+            mem_type = "[bold cyan]Unified Memory[/bold cyan]" if gpu.unified_memory else "VRAM"
+
+            card_content = (
+                f"  [bold]Chip:[/bold]     [bold]{chip_str}[/bold]\n"
+                f"  [bold]{mem_type}:[/bold]  {vram_str}\n"
+                f"  [bold]GPU:[/bold]      {cores_str}"
+            )
+            if ane_str:
+                card_content += f"    [bold]ANE:[/bold] {ane_str}"
+            card_content += (
+                f"\n  [bold]Metal:[/bold]    {metal_str}\n"
+                f"  [bold]Driver:[/bold]   {driver_status}\n"
+                f"  [bold]Backend:[/bold]  [bold magenta]MLX[/bold magenta] (Apple Metal acceleration)\n"
+                f"  [bold]Drivers:[/bold]  {avail_str}"
+            )
+        else:
+            card_content = (
+                f"  [bold]VRAM:[/bold]     {vram_str}\n"
+                f"  [bold]Driver:[/bold]   {driver_status}\n"
+                f"{arch_str}"
+                f"  [bold]PCIe:[/bold]     {pcie_str}    [bold]Temp:[/bold] {temp_str}\n"
+                f"  [bold]PCI Slot:[/bold] {gpu.pci_slot}"
+            )
+            if cc_str:
+                card_content += f"    [bold]Compute:[/bold] {cc_str}"
+            card_content += f"\n  [bold]Drivers:[/bold]  {avail_str}"
 
         console.print(Panel(
             card_content,
@@ -392,7 +436,8 @@ def print_startup_dashboard(gpus: list, driver_map: dict, vllm_cfg, readiness: d
 
     # ── Section 3: vLLM Readiness ──
     console.print()
-    console.print(Rule("[bold magenta] vLLM Inference Readiness [/bold magenta]", style="magenta"))
+    backend_name = "MLX" if (vllm_cfg and vllm_cfg.backend == "mlx") else "vLLM"
+    console.print(Rule(f"[bold magenta] {backend_name} Inference Readiness [/bold magenta]", style="magenta"))
     console.print()
 
     # Readiness checks
@@ -405,7 +450,10 @@ def print_startup_dashboard(gpus: list, driver_map: dict, vllm_cfg, readiness: d
     if readiness.get("multi_gpu"):
         checks.append(f"[green]✓[/green] Multi-GPU detected ({len(gpus)} GPUs) — tensor parallelism enabled")
     elif len(gpus) == 1:
-        checks.append("[green]✓[/green] Single GPU mode")
+        if any(g.vendor == "Apple" for g in gpus):
+            checks.append("[green]✓[/green] Apple Silicon unified GPU — MLX backend")
+        else:
+            checks.append("[green]✓[/green] Single GPU mode")
 
     total_vram = sum(g.vram_mb for g in gpus if g.vram_mb)
     if total_vram:
@@ -441,20 +489,32 @@ def print_startup_dashboard(gpus: list, driver_map: dict, vllm_cfg, readiness: d
     settings_table.add_column("Key", style="bold cyan", width=28)
     settings_table.add_column("Value", style="white")
 
-    settings_table.add_row("Tensor Parallel Size", f"[bold]{vllm_cfg.tensor_parallel_size}[/bold]")
-    if vllm_cfg.pipeline_parallel_size > 1:
-        settings_table.add_row("Pipeline Parallel Size", str(vllm_cfg.pipeline_parallel_size))
-    settings_table.add_row("GPU Memory Utilization", f"{vllm_cfg.gpu_memory_utilization:.0%}")
-    settings_table.add_row("Data Type", vllm_cfg.dtype)
-    settings_table.add_row("Max Model Length", str(vllm_cfg.max_model_len or "auto"))
-    settings_table.add_row("Max Concurrent Sequences", str(vllm_cfg.max_num_seqs))
-    settings_table.add_row("Prefix Caching", "Enabled" if vllm_cfg.enable_prefix_caching else "Disabled")
-    if vllm_cfg.cuda_visible_devices:
-        settings_table.add_row("CUDA Visible Devices", vllm_cfg.cuda_visible_devices)
+    if vllm_cfg.backend == "mlx":
+        settings_table.add_row("Backend", "[bold magenta]MLX-LM[/bold magenta] (Apple Metal)")
+        settings_table.add_row("Memory Utilization", f"{vllm_cfg.gpu_memory_utilization:.0%}")
+        settings_table.add_row("Data Type", vllm_cfg.dtype)
+        settings_table.add_row("Max Context Length", str(vllm_cfg.max_model_len or "auto"))
+        settings_table.add_row("Max Concurrent Sequences", str(vllm_cfg.max_num_seqs))
+        if vllm_cfg.mlx_quantize:
+            settings_table.add_row("Recommended Quantization", vllm_cfg.mlx_quantize)
+        chip = vllm_cfg.extra_env.get("MULTIGPU_CHIP", "Apple Silicon")
+        settings_table.add_row("Chip", chip)
+    else:
+        settings_table.add_row("Tensor Parallel Size", f"[bold]{vllm_cfg.tensor_parallel_size}[/bold]")
+        if vllm_cfg.pipeline_parallel_size > 1:
+            settings_table.add_row("Pipeline Parallel Size", str(vllm_cfg.pipeline_parallel_size))
+        settings_table.add_row("GPU Memory Utilization", f"{vllm_cfg.gpu_memory_utilization:.0%}")
+        settings_table.add_row("Data Type", vllm_cfg.dtype)
+        settings_table.add_row("Max Model Length", str(vllm_cfg.max_model_len or "auto"))
+        settings_table.add_row("Max Concurrent Sequences", str(vllm_cfg.max_num_seqs))
+        settings_table.add_row("Prefix Caching", "Enabled" if vllm_cfg.enable_prefix_caching else "Disabled")
+        if vllm_cfg.cuda_visible_devices:
+            settings_table.add_row("CUDA Visible Devices", vllm_cfg.cuda_visible_devices)
 
+    title = "[bold magenta]Optimal MLX Settings[/bold magenta]" if vllm_cfg.backend == "mlx" else "[bold magenta]Optimal vLLM Settings[/bold magenta]"
     console.print(Panel(
         settings_table,
-        title="[bold magenta]Optimal vLLM Settings[/bold magenta]",
+        title=title,
         border_style="magenta",
     ))
 
@@ -481,19 +541,37 @@ def print_startup_dashboard(gpus: list, driver_map: dict, vllm_cfg, readiness: d
 
 def _print_commands_hint() -> None:
     """Print the quick commands reference."""
+    import platform
+    is_macos = platform.system() == "Darwin"
+
     console.print()
-    console.print(Panel(
-        "  [cyan]multigpu drivers install --auto[/cyan]   Auto-install best GPU driver\n"
-        "  [cyan]multigpu vllm launch <model>[/cyan]      Generate optimized launch command\n"
-        "  [cyan]multigpu vllm script <model>[/cyan]      Save launch script to file\n"
-        "  [cyan]multigpu docker run <model>[/cyan]       Run vLLM in Docker with all GPUs\n"
-        "  [cyan]multigpu optimize[/cyan]                 Apply system-level optimizations\n"
-        "  [cyan]multigpu api set-key --generate[/cyan]   Generate API authentication key\n"
-        "  [cyan]multigpu status[/cyan]                   Full system status dashboard",
-        title="[bold]Quick Commands[/bold]",
-        border_style="dim",
-        padding=(0, 1),
-    ))
+    if is_macos:
+        console.print(Panel(
+            "  [cyan]multigpu detect[/cyan]                   Detect Apple Silicon GPU & Metal\n"
+            "  [cyan]multigpu drivers[/cyan]                  Check Metal & MLX framework status\n"
+            "  [cyan]multigpu drivers install --auto[/cyan]   Install/upgrade MLX stack\n"
+            "  [cyan]multigpu vllm launch <model>[/cyan]      Generate MLX-LM launch command\n"
+            "  [cyan]multigpu vllm script <model>[/cyan]      Save MLX-LM launch script\n"
+            "  [cyan]multigpu mlx run <model>[/cyan]          Run MLX-LM server natively\n"
+            "  [cyan]multigpu optimize[/cyan]                 Apply macOS optimizations\n"
+            "  [cyan]multigpu status[/cyan]                   Full system status dashboard",
+            title="[bold]Quick Commands[/bold]",
+            border_style="dim",
+            padding=(0, 1),
+        ))
+    else:
+        console.print(Panel(
+            "  [cyan]multigpu drivers install --auto[/cyan]   Auto-install best GPU driver\n"
+            "  [cyan]multigpu vllm launch <model>[/cyan]      Generate optimized launch command\n"
+            "  [cyan]multigpu vllm script <model>[/cyan]      Save launch script to file\n"
+            "  [cyan]multigpu docker run <model>[/cyan]       Run vLLM in Docker with all GPUs\n"
+            "  [cyan]multigpu optimize[/cyan]                 Apply system-level optimizations\n"
+            "  [cyan]multigpu api set-key --generate[/cyan]   Generate API authentication key\n"
+            "  [cyan]multigpu status[/cyan]                   Full system status dashboard",
+            title="[bold]Quick Commands[/bold]",
+            border_style="dim",
+            padding=(0, 1),
+        ))
     console.print()
 
 
